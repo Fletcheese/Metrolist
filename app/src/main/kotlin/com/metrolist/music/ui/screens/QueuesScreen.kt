@@ -6,7 +6,7 @@
  * see FLETCHTUNES-QUEUES.md). Tapping a row switches playback to it and brings the player's
  * Queue page up (not just a silent switch); a chevron lets you preview its songs inline
  * without committing to that switch. Long-press (or the overflow icon) opens a small,
- * growable per-row menu: rename, merge into another queue, delete. Archived (auto-hidden after a week untouched)
+ * growable per-row menu: play from beginning, rename, merge into another queue, delete. Archived (auto-hidden after a week untouched)
  * queues live in a collapsed section and can be restored.
  */
 
@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.LocalDownloadUtil
 import androidx.media3.exoplayer.offline.Download
@@ -62,6 +63,7 @@ import com.metrolist.music.utils.rememberIsOnline
 import com.metrolist.music.R
 import com.metrolist.music.db.entities.QueueEntity
 import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.TextFieldDialog
@@ -86,6 +88,9 @@ fun QueuesScreen(
     var queuePendingMerge by remember { mutableStateOf<QueueEntity?>(null) }
     val context = LocalContext.current
     var showArchived by remember { mutableStateOf(false) }
+    val listenTogetherManager = LocalListenTogetherManager.current
+    val listenTogetherRoleState = listenTogetherManager?.role?.collectAsStateWithLifecycle(initialValue = RoomRole.NONE)
+    val isListenTogetherGuest = listenTogetherRoleState?.value == RoomRole.GUEST
 
     // Tapping a queue row should actually open it: switch MusicService's active queue to this
     // one *and* bring the player up to its real Queue page, not just silently flip which queue
@@ -197,6 +202,15 @@ fun QueuesScreen(
                     isActive = queue.id == activeQueueId,
                     previewSongs = previewSongs[queue.id].orEmpty(),
                     onPlay = { switchTo(queue) },
+                    // Row 218: the first song in play order at 0:00, not the saved song and position.
+                    onPlayFromStart = if (isListenTogetherGuest) {
+                        null
+                    } else {
+                        {
+                            playerConnection?.playQueueFromStart(queue.id)
+                            playerConnection?.requestOpenQueueSheet()
+                        }
+                    },
                     onDelete = { queuePendingDelete = queue },
                     onRename = { queuePendingRename = queue },
                     onMerge = { queuePendingMerge = queue },
@@ -356,6 +370,7 @@ private fun QueueCard(
     archived: Boolean = false,
     previewSongs: List<MediaMetadata>,
     onPlay: () -> Unit,
+    onPlayFromStart: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onRename: () -> Unit,
     onMerge: () -> Unit,
@@ -443,6 +458,18 @@ private fun QueueCard(
                 // action Fletcher asked for today, but this is where delete/archive/pin-style
                 // actions get added next, per FLETCHTUNES-QUEUES.md.
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    if (onPlayFromStart != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.play_queue_from_start)) },
+                            leadingIcon = {
+                                Icon(painter = painterResource(R.drawable.replay), contentDescription = null)
+                            },
+                            onClick = {
+                                showMenu = false
+                                onPlayFromStart()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.rename_queue)) },
                         leadingIcon = {

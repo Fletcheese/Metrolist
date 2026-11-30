@@ -4872,6 +4872,45 @@ class MusicService :
         }
     }
 
+    /**
+     * Row 218: the Queues tab's "Play from beginning". Makes queue [id] the playing queue and starts
+     * its first song in play order at 0:00, playing (see QueueFromStart.kt). The new position is
+     * saved to QueueBoard and the queue sync is nudged, as for any song change. Main thread.
+     */
+    fun playQueueFromStart(id: String) {
+        val listenTogetherGuest =
+            ::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom && !listenTogetherManager.isHost
+        if (listenTogetherGuest) return
+        if (!com.metrolist.music.playback.queue.fromStartReloads(id, activeQueueBoardId, player.mediaItemCount)) {
+            if (com.metrolist.music.playback.queue.seekToQueueStart(player, playOrderIndices())) {
+                Timber.tag(TAG).d("Play from beginning: playing queue $id back to its first song")
+                recordActiveQueuePlayback()
+                queueBoard.nudgeSync(com.metrolist.music.playback.queue.QueueBoard.SyncNudge.FLUSH)
+            }
+            return
+        }
+        scope.launch(SilentHandler) {
+            val queue = queueBoard.queueFlow(id).first() ?: return@launch
+            val songs = queueBoard.loadSongs(id)
+            if (songs.isEmpty()) return@launch
+            // Saved first, so the switch's sync flush already sends song 1 at 0:00. Songs are
+            // saved in play order, so index 0 is the first song in shuffle order when shuffled.
+            runCatching { queueBoard.recordPlaybackState(id, 0, songs.first().id, 0L) }
+                .onFailure { Timber.tag(TAG).e(it, "Failed to save queue start position") }
+            Timber.tag(TAG).d("Play from beginning: loading queue $id at its first song")
+            playQueue(
+                ListQueue(
+                    title = queue.title,
+                    items = songs.map { it.toMediaItem() },
+                    startIndex = 0,
+                    position = 0L,
+                    sourceKey = queue.sourceKey,
+                ),
+                resumeBoardQueueId = id,
+            )
+        }
+    }
+
     // ---- Restore original order (row 201) ---------------------------------------------------
 
     /** True while [reorderQueue] moves songs, so each move is not saved (and synced) on its own. */

@@ -1031,6 +1031,7 @@
     <string name="rename_queue">Rename queue</string>
     <string name="queue_actions">Queue actions</string>
     <string name="queue_name">Queue name</string>
+    <string name="play_queue_from_start">Play from beginning</string>
     <string name="merge_queue">Merge into…</string>
     <string name="merge_queue_title">Merge \"%1$s\" into</string>
     <string name="merge_queue_hint">Its songs go to the end of the queue you pick, and this queue is deleted. Songs already there are skipped.</string>

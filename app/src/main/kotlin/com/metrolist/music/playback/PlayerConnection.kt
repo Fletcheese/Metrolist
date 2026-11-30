@@ -289,6 +289,12 @@ class PlayerConnection(
         }
     }
 
+    /** Row 218: the Queues tab's "Play from beginning" (see MusicService.playQueueFromStart). */
+    fun playQueueFromStart(queueId: String) {
+        if (shouldBlockPlaybackChanges?.invoke() == true) return
+        service.playQueueFromStart(queueId)
+    }
+
     fun refreshSongMetadata(song: Song) {
         val player = getPlayerOrNull() ?: return
         val updatedMetadata = song.toMediaMetadata()

@@ -8,7 +8,7 @@ A debug build is in daily use on Fletch's phone. Queues, the scaled-down app, of
 
 ## What's different from Metrolist
 
-**Parallel queues.** Like OuterTune, the app keeps several named queues and remembers them across restarts. A Queues tab lists them with "Song N of M", and you can open, rename, switch, delete, or merge one queue into another. Starting something new makes a new queue instead of overwriting the one you were on, and a queue resumes mid-song.
+**Parallel queues.** Like OuterTune, the app keeps several named queues and remembers them across restarts. A Queues tab lists them with "Song N of M", and you can open, rename, switch, delete, or merge one queue into another. Starting something new makes a new queue instead of overwriting the one you were on, and a queue resumes mid-song, or "Play from beginning" in its menu starts its first song at 0:00.
 
 **The queue holds only what you started.** Tapping a song, album or playlist puts just that in the queue. Radio suggestions sit in a separate Autoplay section below it and only play once the queue runs out. A shuffle order is picked once and kept across switches and restarts. Each queue also remembers the order it was made in, and "Restore original order" on its page turns shuffle off and puts it back, with songs added later at the end, on every device.
 
