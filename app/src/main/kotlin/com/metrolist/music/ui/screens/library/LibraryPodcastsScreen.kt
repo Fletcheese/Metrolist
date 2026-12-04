@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -86,6 +87,7 @@ import com.metrolist.music.ui.component.Material3MenuGroup
 import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
+import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.ui.menu.SongMenu
 import com.metrolist.music.utils.joinByBullet
 import com.metrolist.music.utils.makeTimeString
@@ -124,6 +126,8 @@ fun LibraryPodcastsScreen(
     val sePlaylist by viewModel.sePlaylist.collectAsStateWithLifecycle()
     val podcastChannels by viewModel.podcastChannels.collectAsStateWithLifecycle()
     val rdpnPlaylist by viewModel.rdpnPlaylist.collectAsStateWithLifecycle()
+    val continueListening by viewModel.continueListening.collectAsStateWithLifecycle()
+    val continueListeningStr = stringResource(R.string.continue_listening)
 
     // Refresh channels when screen becomes visible (ON_RESUME)
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -219,6 +223,47 @@ fun LibraryPodcastsScreen(
                 ) {
                     item(key = "filter", contentType = CONTENT_TYPE_HEADER) {
                         chipsHeader()
+                    }
+
+                    // FletchTunes: episodes started but not finished; hidden when there are none.
+                    if (continueListening.isNotEmpty()) {
+                        item(key = "continue_listening_header", contentType = CONTENT_TYPE_HEADER) {
+                            Text(
+                                text = stringResource(R.string.continue_listening),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
+                            )
+                        }
+                        items(
+                            items = continueListening,
+                            key = { "continue_${it.item.id}" },
+                            contentType = { CONTENT_TYPE_SONG },
+                        ) { entry ->
+                            YouTubeListItem(
+                                item = entry.item,
+                                episodeProgressPercent = entry.percent,
+                                isActive = entry.item.id == mediaMetadata?.id,
+                                isPlaying = isPlaying,
+                                isSwipeable = false,
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (entry.item.id == mediaMetadata?.id) {
+                                                playerConnection.togglePlayPause()
+                                            } else {
+                                                // Playback resumes from the same merged position the bar shows.
+                                                playerConnection.playQueue(
+                                                    ListQueue(
+                                                        title = continueListeningStr,
+                                                        items = listOf(entry.item.toMediaItem()),
+                                                    ),
+                                                )
+                                            }
+                                        }.animateItem(),
+                            )
+                        }
                     }
 
                     // RDPN "New Episodes" auto-playlist card

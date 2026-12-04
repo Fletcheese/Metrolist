@@ -1051,4 +1051,5 @@
     <string name="restored_original_order">Queue back in its original order</string>
     <string name="already_original_order">This queue is already in its original order</string>
     <string name="restore_original_order_failed">Couldn\'t restore the original order</string>
+    <string name="continue_listening">Continue listening</string>
 </resources>

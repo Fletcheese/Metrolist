@@ -12,7 +12,9 @@ import android.os.SystemClock
 import android.util.Log
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.utils.ContinueListening
 import com.metrolist.music.utils.EpisodeProgress
+import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.utils.episodeProgress
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +32,12 @@ import javax.inject.Inject
  *
  *   adb shell am broadcast -n com.metrolist.music.debug/com.metrolist.music.debug.PodcastProbeDebugReceiver \
  *     --es podcast MPSPPL... [--ei runs 3] [--ez newEpisodes true]
+ *     [--ez continueListening true] [--ez history true]
+ *
+ * continueListening times the Library Podcasts tab's New Episodes load before (header browse) and
+ * after (the same browse, also parsed for episodes) and logs what the Continue listening strip picks.
+ * history fetches YouTube's own listening history (FEmusic_history), saves the raw JSON to the
+ * app's external files dir, and logs which entries are podcast episodes and what progress they carry.
  */
 @AndroidEntryPoint
 class PodcastProbeDebugReceiver : BroadcastReceiver() {
@@ -50,6 +58,8 @@ class PodcastProbeDebugReceiver : BroadcastReceiver() {
                 val runs = intent.getIntExtra("runs", 3)
                 intent.getStringExtra("podcast")?.let { probePodcast(it, runs) }
                 if (intent.getBooleanExtra("newEpisodes", false)) probeNewEpisodes(runs)
+                if (intent.getBooleanExtra("continueListening", false)) probeContinueListening(runs)
+                if (intent.getBooleanExtra("history", false)) probeHistory(context)
             } catch (e: Throwable) {
                 Log.e(TAG, "probe failed", e)
             } finally {
@@ -98,6 +108,61 @@ class PodcastProbeDebugReceiver : BroadcastReceiver() {
                     "background show-name fill ${t3 - t2} ms ($missing missing, ${filled.count { it.artists.isEmpty() }} still missing); " +
                     "${episodes.size} episodes, ${episodes.count { it.playbackProgressPercent != null }} with YouTube progress",
             )
+        }
+    }
+
+    private suspend fun probeContinueListening(runs: Int) {
+        repeat(runs) { run ->
+            val t0 = SystemClock.elapsedRealtime()
+            YouTube.newEpisodesPlaylistInfo().getOrThrow()
+            val t1 = SystemClock.elapsedRealtime()
+            val feed = YouTube.newEpisodesFeed().getOrThrow()
+            val t2 = SystemClock.elapsedRealtime()
+            val local = database.episodesInProgress(ContinueListening.LOCAL_CANDIDATES).first()
+            val t3 = SystemClock.elapsedRealtime()
+            val picked = ContinueListening.pick(local, feed.episodes, EpisodeResumeHints::youtubePercent)
+            val t4 = SystemClock.elapsedRealtime()
+            Log.i(
+                TAG,
+                "continueListening run ${run + 1}: header only (old) ${t1 - t0} ms, header + episodes (new) ${t2 - t1} ms, " +
+                    "local query ${t3 - t2} ms, pick ${t4 - t3} ms; ${feed.episodes.size} feed episodes " +
+                    "(${feed.episodes.count { (it.playbackProgressPercent ?: 0) in 1..94 }} part-played on YouTube), ${local.size} local rows",
+            )
+            if (run == 0) {
+                local.forEach {
+                    Log.i(TAG, "  local ${it.id} pos=${it.playbackPosition} dur=${it.duration} lastPlayed=${it.lastPlayed} ${it.title.take(50)}")
+                }
+                feed.episodes.filter { it.playbackProgressPercent != null }.forEach {
+                    Log.i(TAG, "  feed ${it.id} yt=${it.playbackProgressPercent} dur=${it.duration} ${it.title.take(50)}")
+                }
+                picked.forEach { Log.i(TAG, "  PICK ${it.item.id} ${it.percent}% ${it.item.title.take(50)}") }
+            }
+        }
+    }
+
+    private suspend fun probeHistory(context: Context) {
+        val t0 = SystemClock.elapsedRealtime()
+        val raw = YouTube.browseRawJson("FEmusic_history").getOrThrow()
+        val t1 = SystemClock.elapsedRealtime()
+        val file = java.io.File(context.getExternalFilesDir(null), "ft-history.json")
+        file.writeText(raw)
+        Log.i(
+            TAG,
+            "history raw: ${t1 - t0} ms, ${raw.length} chars, saved ${file.absolutePath}; " +
+                "'playbackProgress' x${Regex("playbackProgress").findAll(raw).count()}, " +
+                "'PODCAST_EPISODE' x${Regex("PODCAST_EPISODE").findAll(raw).count()}, " +
+                "'continuation' x${Regex("continuation").findAll(raw).count()}",
+        )
+        val page = YouTube.musicHistory().getOrThrow()
+        page.sections.orEmpty().forEach { section ->
+            Log.i(TAG, "history section '${section.title}': ${section.songs.size} items, ${section.songs.count { it.isEpisode }} episodes")
+            section.songs.filter { it.isEpisode }.forEach {
+                Log.i(
+                    TAG,
+                    "  episode ${it.id} hint=${EpisodeResumeHints.youtubePercent(it.id)} dur=${it.duration} " +
+                        "${it.artists.joinToString { a -> a.name }.take(30)} | ${it.title.take(50)}",
+                )
+            }
         }
     }
 

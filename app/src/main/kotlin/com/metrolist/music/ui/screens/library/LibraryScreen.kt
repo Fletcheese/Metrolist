@@ -38,11 +38,13 @@ fun LibraryScreen() {
         Row {
             ChipsRow(
                 chips = listOf(
+                    // FletchTunes: Playlists, Albums, Podcasts first. The saved chip is stored by
+                    // name, so this order is display only.
                     LibraryFilter.PLAYLISTS to stringResource(R.string.filter_playlists),
-                    LibraryFilter.SONGS to stringResource(R.string.filter_songs),
                     LibraryFilter.ALBUMS to stringResource(R.string.filter_albums),
-                    LibraryFilter.ARTISTS to stringResource(R.string.filter_artists),
                     LibraryFilter.PODCASTS to stringResource(R.string.filter_podcasts),
+                    LibraryFilter.SONGS to stringResource(R.string.filter_songs),
+                    LibraryFilter.ARTISTS to stringResource(R.string.filter_artists),
                 ),
                 currentValue = filterType,
                 onValueUpdate = {

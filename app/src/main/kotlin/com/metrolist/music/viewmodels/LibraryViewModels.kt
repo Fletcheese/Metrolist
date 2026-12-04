@@ -48,6 +48,9 @@ import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.playback.DownloadUtil
+import com.metrolist.music.utils.ContinueListening
+import com.metrolist.music.utils.EpisodeProgress
+import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.utils.PodcastRefreshTrigger
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.NetworkConnectivityObserver
@@ -65,6 +68,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -482,6 +486,19 @@ constructor(
     private val _rdpnPlaylist = MutableStateFlow<com.metrolist.innertube.models.PlaylistItem?>(null)
     val rdpnPlaylist = _rdpnPlaylist.asStateFlow()
 
+    // FletchTunes: New Episodes from the RDPN browse above, for Continue listening's YouTube progress.
+    private val _newEpisodes = MutableStateFlow<List<com.metrolist.innertube.models.SongItem>>(emptyList())
+
+    /** FletchTunes: up to 3 episodes started but not finished, most recent first. */
+    val continueListening =
+        combine(
+            database.episodesInProgress(ContinueListening.LOCAL_CANDIDATES),
+            _newEpisodes,
+        ) { local, feed ->
+            ContinueListening.pick(local, feed, EpisodeResumeHints::youtubePercent)
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     // Podcast host channels fetched from YT Music library/podcast_channels
     private val _apiPodcastChannels = MutableStateFlow<List<ArtistItem>>(emptyList())
 
@@ -557,9 +574,16 @@ constructor(
     }
 
     private suspend fun fetchRdpnPlaylist() {
-        YouTube.newEpisodesPlaylistInfo().onSuccess { item ->
+        // FletchTunes: the same VLRDPN browse also carries the episodes and their YouTube progress,
+        // which Continue listening uses; no extra network call.
+        YouTube.newEpisodesFeed().onSuccess { feed ->
+            val item = feed.info
             _rdpnPlaylist.value = item
-            timber.log.Timber.d("[PODCAST] RDPN playlist: ${item.title}, thumbnail: ${item.thumbnail}")
+            EpisodeResumeHints.remember(
+                feed.episodes.map { EpisodeProgress.Ref(it.id, it.playbackProgressPercent, it.duration) },
+            )
+            _newEpisodes.value = feed.episodes
+            timber.log.Timber.d("[PODCAST] RDPN playlist: ${item.title}, thumbnail: ${item.thumbnail}, ${feed.episodes.size} episodes")
         }.onFailure {
             timber.log.Timber.e(it, "[PODCAST] Failed to fetch RDPN playlist info")
         }

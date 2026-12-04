@@ -1278,6 +1278,27 @@ interface DatabaseDao {
     @Query("SELECT id, playbackPosition, duration FROM song WHERE playbackPosition IS NOT NULL AND id IN (:songIds)")
     fun episodePositions(songIds: List<String>): Flow<List<com.metrolist.music.db.entities.EpisodePosition>>
 
+    /**
+     * FletchTunes Continue listening: episodes with a saved position, most recently listened first
+     * (by the listen history; ones never logged come last). Played ones are filtered by the caller,
+     * which merges YouTube's progress too.
+     */
+    @Query(
+        """
+        SELECT song.id, song.title, song.thumbnailUrl, song.albumName, song.duration, song.playbackPosition,
+            (SELECT artist.id FROM song_artist_map JOIN artist ON artist.id = song_artist_map.artistId
+                WHERE song_artist_map.songId = song.id ORDER BY song_artist_map.position LIMIT 1) AS artistId,
+            (SELECT artist.name FROM song_artist_map JOIN artist ON artist.id = song_artist_map.artistId
+                WHERE song_artist_map.songId = song.id ORDER BY song_artist_map.position LIMIT 1) AS artistName,
+            (SELECT MAX(event.timestamp) FROM event WHERE event.songId = song.id) AS lastPlayed
+        FROM song
+        WHERE song.playbackPosition > 0
+        ORDER BY lastPlayed IS NULL, lastPlayed DESC
+        LIMIT :limit
+        """,
+    )
+    fun episodesInProgress(limit: Int): Flow<List<com.metrolist.music.db.entities.EpisodeInProgress>>
+
     /** FletchTunes: an episode that played to its end is saved at its full length, so it reads as played. */
     @Query("UPDATE song SET playbackPosition = duration * 1000 WHERE id = :songId AND duration > 0")
     fun markEpisodeFinished(songId: String)

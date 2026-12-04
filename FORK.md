@@ -18,7 +18,7 @@ A debug build is in daily use on Fletch's phone. Queues, the scaled-down app, of
 
 **Android Auto.** Voice requests from the phone ("play my driving playlist", "shuffle artist X") now reach the app, connecting to the car resumes the last queue, and the car's browse screen has Queues and Discover Mix. The car's buttons lead with shuffle, like and radio.
 
-**Podcasts.** Episodes from RSS-imported podcasts, which always failed to play, now play from the publisher's own audio file. Listening progress is reported back to YouTube, so an episode shows how far you got.
+**Podcasts.** Episodes from RSS-imported podcasts, which always failed to play, now play from the publisher's own audio file. Listening progress is reported back to YouTube, so an episode shows how far you got. Library's pills lead with Playlists, Albums and Podcasts, and the Podcasts pill opens with "Continue listening", the last three episodes started but not finished, which resume where you left off.
 
 **Battery.** Screen-off playback does less work: the player wakes less often, volume normalisation is cheaper, the lock screen isn't sent a position update every 3 seconds, and screens stop polling while they're hidden. A crash on every reboot before the phone was first unlocked is fixed.
 

@@ -2201,6 +2201,15 @@ object YouTube {
             )
         }
 
+    /** FletchTunes: a WEB_REMIX browse's raw JSON, for the debug-only probes that inspect a response's shape. */
+    suspend fun browseRawJson(
+        browseId: String,
+        setLogin: Boolean = true,
+    ): Result<String> =
+        runCatching {
+            innerTube.browse(client = WEB_REMIX, browseId = browseId, setLogin = setLogin).bodyAsText()
+        }
+
     suspend fun likeVideo(
         videoId: String,
         like: Boolean,
@@ -2406,119 +2415,181 @@ object YouTube {
      */
     suspend fun newEpisodes(): Result<List<SongItem>> {
         Timber.d("[PODCAST_API] newEpisodes: calling browse with VLRDPN")
-        return runCatching {
-            val response =
-                innerTube
-                    .browse(
-                        client = WEB_REMIX,
-                        browseId = "VLRDPN",
-                        setLogin = true,
-                    ).body<BrowseResponse>()
+        return runCatching { parseNewEpisodes(browseNewEpisodes()) }
+            .also { result ->
+                result.onFailure { e -> Timber.e(e, "[PODCAST_API] newEpisodes FAILED") }
+            }
+    }
 
-            val twoColumn = response.contents?.twoColumnBrowseResultsRenderer
+    /** FletchTunes: New Episodes' header and its episodes from one VLRDPN browse. */
+    data class NewEpisodesFeed(
+        val info: PlaylistItem,
+        val episodes: List<SongItem>,
+    )
 
-            // RDPN may have content in either tabs (first tab) or secondaryContents
-            val sections = mutableListOf<SectionListRenderer.Content>()
+    /**
+     * FletchTunes: the Library's New Episodes card already browses VLRDPN for its header; this
+     * returns the episodes in that same response too (with YouTube's playbackProgress), so the
+     * Podcasts tab gets them with no extra network call.
+     */
+    suspend fun newEpisodesFeed(): Result<NewEpisodesFeed> =
+        runCatching {
+            val response = browseNewEpisodes()
+            NewEpisodesFeed(parseNewEpisodesInfo(response), parseNewEpisodes(response))
+        }
 
-            // Check tabs path
-            twoColumn?.tabs
-                ?.firstOrNull()
-                ?.tabRenderer
-                ?.content
-                ?.sectionListRenderer
-                ?.contents
-                ?.let { sections.addAll(it) }
+    private suspend fun browseNewEpisodes(): BrowseResponse =
+        innerTube
+            .browse(
+                client = WEB_REMIX,
+                browseId = "VLRDPN",
+                setLogin = true,
+            ).body<BrowseResponse>()
 
-            // Check secondaryContents path (original working path for RDPN)
-            // Use TwoColumnBrowseResultsRenderer's inner SectionListRenderer types
-            twoColumn?.secondaryContents?.sectionListRenderer?.contents?.let { secContents ->
-                sections.addAll(secContents.map { secContent ->
-                    SectionListRenderer.Content(
-                        musicCarouselShelfRenderer = null,
-                        musicShelfRenderer = secContent.musicShelfRenderer,
-                        musicCardShelfRenderer = null,
-                        musicPlaylistShelfRenderer = secContent.musicPlaylistShelfRenderer,
-                        musicDescriptionShelfRenderer = null,
-                        musicResponsiveHeaderRenderer = null,
-                        musicEditablePlaylistDetailHeaderRenderer = null,
-                        gridRenderer = null,
-                        itemSectionRenderer = null,
+    private fun parseNewEpisodes(response: BrowseResponse): List<SongItem> {
+        val twoColumn = response.contents?.twoColumnBrowseResultsRenderer
+
+        // RDPN may have content in either tabs (first tab) or secondaryContents
+        val sections = mutableListOf<SectionListRenderer.Content>()
+
+        // Check tabs path
+        twoColumn?.tabs
+            ?.firstOrNull()
+            ?.tabRenderer
+            ?.content
+            ?.sectionListRenderer
+            ?.contents
+            ?.let { sections.addAll(it) }
+
+        // Check secondaryContents path (original working path for RDPN)
+        // Use TwoColumnBrowseResultsRenderer's inner SectionListRenderer types
+        twoColumn?.secondaryContents?.sectionListRenderer?.contents?.let { secContents ->
+            sections.addAll(secContents.map { secContent ->
+                SectionListRenderer.Content(
+                    musicCarouselShelfRenderer = null,
+                    musicShelfRenderer = secContent.musicShelfRenderer,
+                    musicCardShelfRenderer = null,
+                    musicPlaylistShelfRenderer = secContent.musicPlaylistShelfRenderer,
+                    musicDescriptionShelfRenderer = null,
+                    musicResponsiveHeaderRenderer = null,
+                    musicEditablePlaylistDetailHeaderRenderer = null,
+                    gridRenderer = null,
+                    itemSectionRenderer = null,
+                )
+            })
+        }
+
+        Timber.d("[PODCAST_API] newEpisodes: ${sections.size} section(s) found (${twoColumn?.tabs?.size ?: 0} tab(s), secondary has ${twoColumn?.secondaryContents?.sectionListRenderer?.contents?.size ?: 0})")
+
+        // Log all section types
+        sections.forEachIndexed { idx, section ->
+            Timber.d("[PODCAST_API] section[$idx]: hasCarousel=${section.musicCarouselShelfRenderer != null} hasShelf=${section.musicShelfRenderer != null} hasPlaylistShelf=${section.musicPlaylistShelfRenderer != null} hasCardShelf=${section.musicCardShelfRenderer != null} hasGrid=${section.gridRenderer != null} hasItemSection=${section.itemSectionRenderer != null}")
+            section.musicCarouselShelfRenderer?.let { carousel ->
+                val carouselTitle = carousel.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.joinToString("") { it.text }
+                Timber.d("[PODCAST_API]   carousel title=$carouselTitle, items=${carousel.contents.size}")
+            }
+            section.musicShelfRenderer?.let { shelf ->
+                Timber.d("[PODCAST_API]   shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
+                // Log first item's subtitle fields
+                shelf.contents?.firstOrNull()?.musicMultiRowListItemRenderer?.let { r ->
+                    val subtitleText = r.subtitle?.runs?.joinToString("") { it.text }
+                    val secondSubtitleText = r.secondSubtitle?.runs?.joinToString("") { it.text }
+                    val secondarySubtitleText = r.secondarySubtitle?.runs?.joinToString("") { it.text }
+                    Timber.d("[PODCAST_API]   first item: subtitle='$subtitleText' secondSubtitle='$secondSubtitleText' secondarySubtitle='$secondarySubtitleText'")
+                    val subRuns = r.subtitle?.runs
+                    Timber.d("[PODCAST_API]   subtitle runs: ${subRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
+                    val secRuns = r.secondSubtitle?.runs
+                    Timber.d("[PODCAST_API]   secondSubtitle runs: ${secRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
+                    val menuItems = r.menu?.menuRenderer?.items?.mapIndexed { idx, item ->
+                        val navText = item.menuNavigationItemRenderer?.text?.runs?.joinToString("") { it.text }
+                        val navId = item.menuNavigationItemRenderer?.navigationEndpoint?.browseEndpoint?.browseId
+                        val navPageType = item.menuNavigationItemRenderer?.navigationEndpoint?.browseEndpoint
+                            ?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType
+                        val svcText = item.menuServiceItemRenderer?.text?.runs?.joinToString("") { it.text }
+                        val toggleIcon = item.toggleMenuServiceItemRenderer?.defaultIcon?.iconType
+                        "[$idx](navText='$navText' navId=$navId pageType=$navPageType svcText='$svcText' toggleIcon=$toggleIcon)"
+                    }
+                    Timber.d("[PODCAST_API]   first item detailed menu: $menuItems")
+                }
+            }
+            section.musicPlaylistShelfRenderer?.let { ps ->
+                Timber.d("[PODCAST_API]   playlistShelf playlistId=${ps.playlistId}, items=${ps.contents.size}")
+            }
+        }
+
+        // Check singleColumnBrowseResultsRenderer too
+        val singleColumn = response.contents?.singleColumnBrowseResultsRenderer
+        Timber.d("[PODCAST_API] singleColumn is null=${singleColumn == null}")
+        if (singleColumn?.tabs != null) {
+            singleColumn.tabs.forEachIndexed { idx, tab ->
+                val tabTitle = tab.tabRenderer.title
+                val tabContent = tab.tabRenderer.content
+                val tabSectionList = tabContent?.sectionListRenderer
+                val tabSectionsSize = tabSectionList?.contents?.size ?: 0
+                Timber.d("[PODCAST_API] singleColumn tab[$idx]: title=$tabTitle, sections=$tabSectionsSize")
+                tabSectionList?.contents?.forEachIndexed { sIdx, section ->
+                    val shelf = section.musicShelfRenderer
+                    val carousel = section.musicCarouselShelfRenderer
+                    if (shelf != null) {
+                        Timber.d("[PODCAST_API]   singleCol section[$sIdx] shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
+                    }
+                    if (carousel != null) {
+                        val carTitle = carousel.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.joinToString("") { it.text }
+                        Timber.d("[PODCAST_API]   singleCol section[$sIdx] carousel title=$carTitle, items=${carousel.contents.size}")
+                    }
+                }
+            }
+        }
+
+        // Extract episodes from all section types
+        val episodesList = mutableListOf<SongItem>()
+
+        // Helper to process musicShelf
+        fun processShelf(shelf: MusicShelfRenderer) {
+            shelf.contents
+                ?.mapNotNull { it.musicMultiRowListItemRenderer }
+                ?.forEach { renderer ->
+                    if (renderer.onTap?.watchEndpoint?.videoId == null) return@forEach
+                    val title = renderer.title?.runs?.firstOrNull()?.text ?: return@forEach
+
+                    val subtitleGroups = renderer.subtitle?.runs?.splitBySeparator()
+                    val duration = subtitleGroups
+                        ?.lastOrNull { group ->
+                            group.firstOrNull()?.text?.parseTime() != null
+                        }
+                        ?.firstOrNull()
+                        ?.text
+                        ?.parseTime()
+
+                    val artists = PodcastPage.extractPodcastArtists(renderer, shelf.title?.runs)
+
+                    episodesList.add(
+                        SongItem(
+                            id = renderer.onTap.watchEndpoint.videoId,
+                            title = title,
+                            artists = artists,
+                            album = null,
+                            duration = duration,
+                            thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: "",
+                            isEpisode = true,
+                            playbackProgressPercent = renderer.playbackProgressPercent,
+                        )
                     )
-                })
+                }
+        }
+
+        // Process both sections and carousels
+        sections.forEach { section ->
+            // Process musicShelfRenderer
+            section.musicShelfRenderer?.let { shelf ->
+                processShelf(shelf)
             }
-
-            Timber.d("[PODCAST_API] newEpisodes: ${sections.size} section(s) found (${twoColumn?.tabs?.size ?: 0} tab(s), secondary has ${twoColumn?.secondaryContents?.sectionListRenderer?.contents?.size ?: 0})")
-
-            // Log all section types
-            sections.forEachIndexed { idx, section ->
-                Timber.d("[PODCAST_API] section[$idx]: hasCarousel=${section.musicCarouselShelfRenderer != null} hasShelf=${section.musicShelfRenderer != null} hasPlaylistShelf=${section.musicPlaylistShelfRenderer != null} hasCardShelf=${section.musicCardShelfRenderer != null} hasGrid=${section.gridRenderer != null} hasItemSection=${section.itemSectionRenderer != null}")
-                section.musicCarouselShelfRenderer?.let { carousel ->
-                    val carouselTitle = carousel.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.joinToString("") { it.text }
-                    Timber.d("[PODCAST_API]   carousel title=$carouselTitle, items=${carousel.contents.size}")
-                }
-                section.musicShelfRenderer?.let { shelf ->
-                    Timber.d("[PODCAST_API]   shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
-                    // Log first item's subtitle fields
-                    shelf.contents?.firstOrNull()?.musicMultiRowListItemRenderer?.let { r ->
-                        val subtitleText = r.subtitle?.runs?.joinToString("") { it.text }
-                        val secondSubtitleText = r.secondSubtitle?.runs?.joinToString("") { it.text }
-                        val secondarySubtitleText = r.secondarySubtitle?.runs?.joinToString("") { it.text }
-                        Timber.d("[PODCAST_API]   first item: subtitle='$subtitleText' secondSubtitle='$secondSubtitleText' secondarySubtitle='$secondarySubtitleText'")
-                        val subRuns = r.subtitle?.runs
-                        Timber.d("[PODCAST_API]   subtitle runs: ${subRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
-                        val secRuns = r.secondSubtitle?.runs
-                        Timber.d("[PODCAST_API]   secondSubtitle runs: ${secRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
-                        val menuItems = r.menu?.menuRenderer?.items?.mapIndexed { idx, item ->
-                            val navText = item.menuNavigationItemRenderer?.text?.runs?.joinToString("") { it.text }
-                            val navId = item.menuNavigationItemRenderer?.navigationEndpoint?.browseEndpoint?.browseId
-                            val navPageType = item.menuNavigationItemRenderer?.navigationEndpoint?.browseEndpoint
-                                ?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType
-                            val svcText = item.menuServiceItemRenderer?.text?.runs?.joinToString("") { it.text }
-                            val toggleIcon = item.toggleMenuServiceItemRenderer?.defaultIcon?.iconType
-                            "[$idx](navText='$navText' navId=$navId pageType=$navPageType svcText='$svcText' toggleIcon=$toggleIcon)"
-                        }
-                        Timber.d("[PODCAST_API]   first item detailed menu: $menuItems")
-                    }
-                }
-                section.musicPlaylistShelfRenderer?.let { ps ->
-                    Timber.d("[PODCAST_API]   playlistShelf playlistId=${ps.playlistId}, items=${ps.contents.size}")
-                }
-            }
-
-            // Check singleColumnBrowseResultsRenderer too
-            val singleColumn = response.contents?.singleColumnBrowseResultsRenderer
-            Timber.d("[PODCAST_API] singleColumn is null=${singleColumn == null}")
-            if (singleColumn?.tabs != null) {
-                singleColumn.tabs.forEachIndexed { idx, tab ->
-                    val tabTitle = tab.tabRenderer.title
-                    val tabContent = tab.tabRenderer.content
-                    val tabSectionList = tabContent?.sectionListRenderer
-                    val tabSectionsSize = tabSectionList?.contents?.size ?: 0
-                    Timber.d("[PODCAST_API] singleColumn tab[$idx]: title=$tabTitle, sections=$tabSectionsSize")
-                    tabSectionList?.contents?.forEachIndexed { sIdx, section ->
-                        val shelf = section.musicShelfRenderer
-                        val carousel = section.musicCarouselShelfRenderer
-                        if (shelf != null) {
-                            Timber.d("[PODCAST_API]   singleCol section[$sIdx] shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
-                        }
-                        if (carousel != null) {
-                            val carTitle = carousel.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.joinToString("") { it.text }
-                            Timber.d("[PODCAST_API]   singleCol section[$sIdx] carousel title=$carTitle, items=${carousel.contents.size}")
-                        }
-                    }
-                }
-            }
-
-            // Extract episodes from all section types
-            val episodesList = mutableListOf<SongItem>()
-
-            // Helper to process musicShelf
-            fun processShelf(shelf: MusicShelfRenderer) {
-                shelf.contents
-                    ?.mapNotNull { it.musicMultiRowListItemRenderer }
-                    ?.forEach { renderer ->
-                        if (renderer.onTap?.watchEndpoint?.videoId == null) return@forEach
-                        val title = renderer.title?.runs?.firstOrNull()?.text ?: return@forEach
+            // Process musicCarouselShelfRenderer - each carousel is a podcast group
+            section.musicCarouselShelfRenderer?.let { carousel ->
+                carousel.contents.forEach { carouselContent ->
+                    carouselContent.musicMultiRowListItemRenderer?.let { renderer ->
+                        if (renderer.onTap?.watchEndpoint?.videoId == null) return@let
+                        val title = renderer.title?.runs?.firstOrNull()?.text ?: return@let
 
                         val subtitleGroups = renderer.subtitle?.runs?.splitBySeparator()
                         val duration = subtitleGroups
@@ -2529,7 +2600,14 @@ object YouTube {
                             ?.text
                             ?.parseTime()
 
-                        val artists = PodcastPage.extractPodcastArtists(renderer, shelf.title?.runs)
+                        val artists =
+                            PodcastPage.extractPodcastArtists(
+                                renderer,
+                                carousel.header
+                                    ?.musicCarouselShelfBasicHeaderRenderer
+                                    ?.title
+                                    ?.runs,
+                            )
 
                         episodesList.add(
                             SongItem(
@@ -2544,75 +2622,26 @@ object YouTube {
                             )
                         )
                     }
-            }
-
-            // Process both sections and carousels
-            sections.forEach { section ->
-                // Process musicShelfRenderer
-                section.musicShelfRenderer?.let { shelf ->
-                    processShelf(shelf)
-                }
-                // Process musicCarouselShelfRenderer - each carousel is a podcast group
-                section.musicCarouselShelfRenderer?.let { carousel ->
-                    carousel.contents.forEach { carouselContent ->
-                        carouselContent.musicMultiRowListItemRenderer?.let { renderer ->
-                            if (renderer.onTap?.watchEndpoint?.videoId == null) return@let
-                            val title = renderer.title?.runs?.firstOrNull()?.text ?: return@let
-
-                            val subtitleGroups = renderer.subtitle?.runs?.splitBySeparator()
-                            val duration = subtitleGroups
-                                ?.lastOrNull { group ->
-                                    group.firstOrNull()?.text?.parseTime() != null
-                                }
-                                ?.firstOrNull()
-                                ?.text
-                                ?.parseTime()
-
-                            val artists =
-                                PodcastPage.extractPodcastArtists(
-                                    renderer,
-                                    carousel.header
-                                        ?.musicCarouselShelfBasicHeaderRenderer
-                                        ?.title
-                                        ?.runs,
-                                )
-
-                            episodesList.add(
-                                SongItem(
-                                    id = renderer.onTap.watchEndpoint.videoId,
-                                    title = title,
-                                    artists = artists,
-                                    album = null,
-                                    duration = duration,
-                                    thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: "",
-                                    isEpisode = true,
-                                    playbackProgressPercent = renderer.playbackProgressPercent,
-                                )
-                            )
-                        }
-                    }
                 }
             }
-
-            // FletchTunes: return straight away. Show names the browse lacks used to be looked up
-            // here, one getMediaInfo per episode, which held the list back about 8 s; callers now
-            // fill them afterwards with fillEpisodeAuthors. Names found earlier come from the cache.
-            val episodes =
-                episodesList.map { episode ->
-                    if (episode.artists.isNotEmpty()) {
-                        episode
-                    } else {
-                        episodeAuthorCache[episode.id]?.let { episode.copy(artists = listOf(it)) } ?: episode
-                    }
-                }
-            Timber.d(
-                "[PODCAST_API] newEpisodes SUCCESS: ${episodes.size} items, ${episodes.count { it.playbackProgressPercent != null }} with YouTube progress, " +
-                    "${episodes.count { it.artists.isEmpty() }} still without a show name",
-            )
-            episodes
-        }.also { result ->
-            result.onFailure { e -> Timber.e(e, "[PODCAST_API] newEpisodes FAILED") }
         }
+
+        // FletchTunes: return straight away. Show names the browse lacks used to be looked up
+        // here, one getMediaInfo per episode, which held the list back about 8 s; callers now
+        // fill them afterwards with fillEpisodeAuthors. Names found earlier come from the cache.
+        val episodes =
+            episodesList.map { episode ->
+                if (episode.artists.isNotEmpty()) {
+                    episode
+                } else {
+                    episodeAuthorCache[episode.id]?.let { episode.copy(artists = listOf(it)) } ?: episode
+                }
+            }
+        Timber.d(
+            "[PODCAST_API] newEpisodes SUCCESS: ${episodes.size} items, ${episodes.count { it.playbackProgressPercent != null }} with YouTube progress, " +
+                "${episodes.count { it.artists.isEmpty() }} still without a show name",
+        )
+        return episodes
     }
 
     /** FletchTunes: show names found for New Episodes, by video id, for this process's lifetime. */
@@ -2650,75 +2679,68 @@ object YouTube {
      * Uses the same VLRDPN browse call as [newEpisodes] but parses the header instead.
      * Falls back to the first episode thumbnail if no header thumbnail is found.
      */
-    suspend fun newEpisodesPlaylistInfo(): Result<PlaylistItem> =
-        runCatching {
-            val response =
-                innerTube
-                    .browse(
-                        client = WEB_REMIX,
-                        browseId = "VLRDPN",
-                        setLogin = true,
-                    ).body<BrowseResponse>()
+    suspend fun newEpisodesPlaylistInfo(): Result<PlaylistItem> = runCatching { parseNewEpisodesInfo(browseNewEpisodes()) }
 
-            // Try all known header renderers in priority order
-            val thumbnail: String? =
-                response.header
-                    ?.musicImmersiveHeaderRenderer
+    private fun parseNewEpisodesInfo(response: BrowseResponse): PlaylistItem {
+        // Try all known header renderers in priority order
+        val thumbnail: String? =
+            response.header
+                ?.musicImmersiveHeaderRenderer
+                ?.thumbnail
+                ?.musicThumbnailRenderer
+                ?.getThumbnailUrl()
+                ?: response.header
+                    ?.musicVisualHeaderRenderer
                     ?.thumbnail
                     ?.musicThumbnailRenderer
                     ?.getThumbnailUrl()
-                    ?: response.header
-                        ?.musicVisualHeaderRenderer
-                        ?.thumbnail
-                        ?.musicThumbnailRenderer
-                        ?.getThumbnailUrl()
-                    ?: response.header
-                        ?.musicDetailHeaderRenderer
-                        ?.thumbnail
-                        ?.croppedSquareThumbnailRenderer
-                        ?.thumbnail
-                        ?.thumbnails
-                        ?.lastOrNull()
-                        ?.url
-                    // Fall back: thumbnail of the first episode in the list
-                    ?: response.contents
-                        ?.twoColumnBrowseResultsRenderer
-                        ?.secondaryContents
-                        ?.sectionListRenderer
-                        ?.contents
-                        ?.firstOrNull()
-                        ?.musicShelfRenderer
-                        ?.contents
-                        ?.firstOrNull()
-                        ?.musicMultiRowListItemRenderer
-                        ?.thumbnail
-                        ?.musicThumbnailRenderer
-                        ?.getThumbnailUrl()
+                ?: response.header
+                    ?.musicDetailHeaderRenderer
+                    ?.thumbnail
+                    ?.croppedSquareThumbnailRenderer
+                    ?.thumbnail
+                    ?.thumbnails
+                    ?.lastOrNull()
+                    ?.url
+                // Fall back: thumbnail of the first episode in the list
+                ?: response.contents
+                    ?.twoColumnBrowseResultsRenderer
+                    ?.secondaryContents
+                    ?.sectionListRenderer
+                    ?.contents
+                    ?.firstOrNull()
+                    ?.musicShelfRenderer
+                    ?.contents
+                    ?.firstOrNull()
+                    ?.musicMultiRowListItemRenderer
+                    ?.thumbnail
+                    ?.musicThumbnailRenderer
+                    ?.getThumbnailUrl()
 
-            val title =
-                response.header
-                    ?.musicImmersiveHeaderRenderer
+        val title =
+            response.header
+                ?.musicImmersiveHeaderRenderer
+                ?.title
+                ?.runs
+                ?.joinToString("") { it.text }
+                ?: response.header
+                    ?.musicVisualHeaderRenderer
                     ?.title
                     ?.runs
                     ?.joinToString("") { it.text }
-                    ?: response.header
-                        ?.musicVisualHeaderRenderer
-                        ?.title
-                        ?.runs
-                        ?.joinToString("") { it.text }
-                    ?: "New Episodes"
+                ?: "New Episodes"
 
-            PlaylistItem(
-                id = "RDPN",
-                title = title,
-                author = null,
-                songCountText = null,
-                thumbnail = thumbnail,
-                playEndpoint = null,
-                shuffleEndpoint = null,
-                radioEndpoint = null,
-            )
-        }
+        return PlaylistItem(
+            id = "RDPN",
+            title = title,
+            author = null,
+            songCountText = null,
+            thumbnail = thumbnail,
+            playEndpoint = null,
+            shuffleEndpoint = null,
+            radioEndpoint = null,
+        )
+    }
 
     /**
      * Fetch "Episodes for Later" playlist (VLSE).
