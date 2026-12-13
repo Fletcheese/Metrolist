@@ -230,7 +230,9 @@ fun OnlinePodcastScreen(
                                                 ListQueue(
                                                     title = podcast?.title,
                                                     items = mediaItems,
-                                                    startIndex = index
+                                                    startIndex = index,
+                                                    // FletchTunes: the tapped episode goes into the Podcasts queue.
+                                                    podcastSource = true,
                                                 )
                                             )
                                         }

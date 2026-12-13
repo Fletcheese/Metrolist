@@ -21,6 +21,14 @@ interface Queue {
      */
     val queueSourceKey: String? get() = null
 
+    /**
+     * FletchTunes (2026-12-13): the podcast episode this start plays, when the start is one
+     * episode rather than a list (an episode tapped on a show page, in Downloaded or Continue
+     * listening, in search, or in a podcast feed). MusicService puts it in the pinned Podcasts
+     * queue instead of making a queue. Null for everything else, which behaves as before.
+     */
+    fun podcastEpisodeToStart(): MediaMetadata? = null
+
     suspend fun getInitialStatus(): Status
 
     fun hasNextPage(): Boolean

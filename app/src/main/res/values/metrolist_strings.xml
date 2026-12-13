@@ -1027,7 +1027,16 @@
     <string name="queue_sync_conflict_remote_deleted">%1$s deleted this queue at %2$s, but it was changed on this device. Which wins?</string>
     <string name="queue_sync_conflict_local_deleted">You deleted this queue here, but %1$s changed it at %2$s. Which wins?</string>
     <string name="queue_sync_keep_local">Local</string>
-    <string name="queue_archived_hint">Auto-archived after a week unused</string>
+    <string name="queue_archived_hint">Archived by you, or after a week unused</string>
+    <string name="archive_queue">Archive queue</string>
+    <string name="queue_archived_toast">Archived \"%1$s\"</string>
+    <string name="delete_queue_forever">Delete permanently</string>
+    <string name="pin_queue">Pin queue</string>
+    <string name="unpin_queue">Unpin queue</string>
+    <string name="queue_pinned">Pinned</string>
+    <string name="podcasts_queue_title">Podcasts</string>
+    <string name="podcast_queue_kind">Podcast queue</string>
+    <string name="music_queue_kind">Music queue</string>
     <string name="rename_queue">Rename queue</string>
     <string name="queue_actions">Queue actions</string>
     <string name="queue_name">Queue name</string>

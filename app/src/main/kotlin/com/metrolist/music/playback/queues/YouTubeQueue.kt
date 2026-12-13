@@ -45,6 +45,10 @@ class YouTubeQueue(
     // album whose panel ran into YouTube's automix).
     private var pagesAreSuggestions = isSongRadio
 
+    /** An episode started on its own (search, a browse tile): not an explicit Start radio. */
+    override fun podcastEpisodeToStart(): MediaMetadata? =
+        preloadItem?.takeIf { it.isEpisode && isSongRadio && it.id == endpoint.videoId }
+
     override fun nextPagesAreSuggestions(): Boolean = pagesAreSuggestions
 
     private class EmptyRadioQueueException : IllegalStateException()

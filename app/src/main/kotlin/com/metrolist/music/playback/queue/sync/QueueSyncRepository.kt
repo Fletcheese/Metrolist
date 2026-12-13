@@ -15,6 +15,7 @@ import com.metrolist.music.constants.QueueSyncTokenKey
 import com.metrolist.music.constants.QueueSyncUrlKey
 import com.metrolist.music.db.entities.QueueSyncEntity
 import com.metrolist.music.di.ApplicationScope
+import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queue.QueueBoard
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
@@ -274,7 +275,11 @@ class QueueSyncRepository @Inject constructor(
                 return if (queueBoard.applyRemote(decision.remote)) Outcome.Done else Outcome.Deferred
             }
             is ContentDecision.Adopt -> adopt(id, decision.remote, localHash)
-            is ContentDecision.Conflict -> return Outcome.Conflicted(conflictFor(id, decision.remote, state))
+            is ContentDecision.Conflict -> {
+                if (!isPodcastMerge(id, state, decision.remote)) return Outcome.Conflicted(conflictFor(id, decision.remote, state))
+                val outcome = mergePodcastQueue(api, id, decision.remote, device)
+                if (outcome != Outcome.Done) return outcome
+            }
         }
 
         val fresh = queueBoard.syncState(id)
@@ -331,12 +336,31 @@ class QueueSyncRepository @Inject constructor(
                         Outcome.Done
                     }
                     is ContentDecision.ApplyRemote -> if (queueBoard.applyRemote(remote)) Outcome.Done else Outcome.Deferred
-                    is ContentDecision.Conflict -> Outcome.Conflicted(conflictFor(id, again.remote, state))
-                    else -> Outcome.Conflicted(conflictFor(id, remote, state))
+                    // The Podcasts queue merges on the next pass rather than asking.
+                    is ContentDecision.Conflict ->
+                        if (isPodcastMerge(id, state, again.remote)) Outcome.Deferred else Outcome.Conflicted(conflictFor(id, again.remote, state))
+                    else -> if (isPodcastMerge(id, state, remote)) Outcome.Deferred else Outcome.Conflicted(conflictFor(id, remote, state))
                 }
             }
             PutResult.NotFound -> Outcome.Done
         }
+    }
+
+    /**
+     * The Podcasts queue's conflicts are settled without a prompt (PodcastQueue.merge): both sides
+     * still have it. A deletion on either side still asks, as for any queue.
+     */
+    private fun isPodcastMerge(id: String, state: QueueSyncEntity?, remote: RemoteQueue): Boolean =
+        id == PodcastQueue.ID && state?.deleted != true && !remote.deleted && remote.content != null
+
+    private suspend fun mergePodcastQueue(api: QueueSyncApi, id: String, remote: RemoteQueue, device: String): Outcome {
+        // Playing here: wait for a pause, as other synced changes do.
+        if (queueBoard.isLoadedInPlayer(id) && queueBoard.playerPlaying) return Outcome.Deferred
+        if (!queueBoard.applyPodcastMerge(remote)) return Outcome.Deferred
+        Timber.tag(TAG).d("Podcasts queue: merged with the server's rev ${remote.rev}")
+        val state = queueBoard.syncState(id)
+        if (state != null && queueBoard.localContentHash(id) == state.syncedHash) return Outcome.Done
+        return pushContent(api, id, force = false, device = device)
     }
 
     private suspend fun pushDelete(api: QueueSyncApi, id: String, state: QueueSyncEntity, force: Boolean): Outcome {

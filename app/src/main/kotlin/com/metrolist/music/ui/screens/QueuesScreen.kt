@@ -6,8 +6,10 @@
  * see FLETCHTUNES-QUEUES.md). Tapping a row switches playback to it and brings the player's
  * Queue page up (not just a silent switch); a chevron lets you preview its songs inline
  * without committing to that switch. Long-press (or the overflow icon) opens a small,
- * growable per-row menu: play from beginning, rename, merge into another queue, delete. Archived (auto-hidden after a week untouched)
- * queues live in a collapsed section and can be restored.
+ * growable per-row menu: play from beginning, pin, rename, merge into another queue, archive. Archived
+ * queues (archived by hand, or auto-hidden after a week untouched) live in a collapsed section, where
+ * they can be restored or deleted for good. Pinned queues sit at the top and are never auto-archived;
+ * each row's icon says whether it is a podcast queue or a music queue (FletchTunes, 2026-12-13).
  */
 
 package com.metrolist.music.ui.screens
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -65,6 +68,7 @@ import com.metrolist.music.db.entities.QueueEntity
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.TextFieldDialog
 import com.metrolist.music.ui.component.shimmer.ListItemPlaceHolder
@@ -81,6 +85,12 @@ fun QueuesScreen(
     val archivedQueues by viewModel.archivedQueues.collectAsStateWithLifecycle()
     val activeQueueId by viewModel.activeQueueId.collectAsStateWithLifecycle()
     val previewSongs by viewModel.previewSongs.collectAsStateWithLifecycle()
+    val pinnedIds by viewModel.pinnedIds.collectAsStateWithLifecycle()
+    val episodeCounts by viewModel.episodeCounts.collectAsStateWithLifecycle()
+
+    // Row 187: podcast queue or music queue, for the row's icon.
+    fun isPodcastQueue(queue: QueueEntity) =
+        PodcastQueue.isPodcastKind(queue.id, queue.sourceKey, episodeCounts[queue.id] ?: 0, queue.songCount)
     val scope = rememberCoroutineScope()
 
     var queuePendingDelete by remember { mutableStateOf<QueueEntity?>(null) }
@@ -200,6 +210,8 @@ fun QueuesScreen(
                 QueueCard(
                     queue = queue,
                     isActive = queue.id == activeQueueId,
+                    pinned = queue.id in pinnedIds,
+                    podcast = isPodcastQueue(queue),
                     previewSongs = previewSongs[queue.id].orEmpty(),
                     onPlay = { switchTo(queue) },
                     // Row 218: the first song in play order at 0:00, not the saved song and position.
@@ -211,7 +223,11 @@ fun QueuesScreen(
                             playerConnection?.requestOpenQueueSheet()
                         }
                     },
-                    onDelete = { queuePendingDelete = queue },
+                    onDelete = {
+                        viewModel.archive(queue)
+                        Toast.makeText(context, context.getString(R.string.queue_archived_toast, queue.title), Toast.LENGTH_SHORT).show()
+                    },
+                    onTogglePin = { viewModel.setPinned(queue, queue.id !in pinnedIds) },
                     onRename = { queuePendingRename = queue },
                     onMerge = { queuePendingMerge = queue },
                     onExpand = { viewModel.loadPreview(queue) },
@@ -244,6 +260,8 @@ fun QueuesScreen(
                             queue = queue,
                             isActive = false,
                             archived = true,
+                            pinned = queue.id in pinnedIds,
+                            podcast = isPodcastQueue(queue),
                             previewSongs = previewSongs[queue.id].orEmpty(),
                             onPlay = { viewModel.unarchive(queue) },
                             onDelete = { queuePendingDelete = queue },
@@ -260,13 +278,13 @@ fun QueuesScreen(
     queuePendingDelete?.let { queue ->
         AlertDialog(
             onDismissRequest = { queuePendingDelete = null },
-            title = { Text(stringResource(R.string.delete_queue)) },
+            title = { Text(stringResource(R.string.delete_queue_forever)) },
             text = { Text(stringResource(R.string.delete_queue_confirm)) },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.delete(queue)
                     queuePendingDelete = null
-                }) { Text(stringResource(R.string.delete_queue)) }
+                }) { Text(stringResource(R.string.delete_queue_forever)) }
             },
             dismissButton = {
                 TextButton(onClick = { queuePendingDelete = null }) {
@@ -305,7 +323,7 @@ fun QueuesScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Icon(
-                                        painter = painterResource(R.drawable.queue_music),
+                                        painter = painterResource(if (isPodcastQueue(target)) R.drawable.mic else R.drawable.queue_music),
                                         contentDescription = null,
                                         modifier = Modifier.padding(end = 12.dp),
                                     )
@@ -368,10 +386,14 @@ private fun QueueCard(
     queue: QueueEntity,
     isActive: Boolean,
     archived: Boolean = false,
+    pinned: Boolean = false,
+    podcast: Boolean = false,
     previewSongs: List<MediaMetadata>,
     onPlay: () -> Unit,
     onPlayFromStart: (() -> Unit)? = null,
+    // Active rows: archive. Archived rows: delete for good (behind a confirmation).
     onDelete: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
     onRename: () -> Unit,
     onMerge: () -> Unit,
     onExpand: () -> Unit,
@@ -402,17 +424,29 @@ private fun QueueCard(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Row 187: a microphone for a podcast queue, the queue glyph for a music queue.
             Icon(
-                painter = painterResource(R.drawable.queue_music),
-                contentDescription = null,
+                painter = painterResource(if (podcast) R.drawable.mic else R.drawable.queue_music),
+                contentDescription = stringResource(if (podcast) R.string.podcast_queue_kind else R.string.music_queue_kind),
                 modifier = Modifier.padding(end = 12.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = queue.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = queue.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (pinned) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_push_pin),
+                            contentDescription = stringResource(R.string.queue_pinned),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 6.dp).size(16.dp),
+                        )
+                    }
+                }
                 Text(
                     text = stringResource(
                         R.string.queue_position,
@@ -454,9 +488,8 @@ private fun QueueCard(
                         contentDescription = stringResource(R.string.queue_actions),
                     )
                 }
-                // Deliberately a plain two-item menu, not a plugin system - rename is the only
-                // action Fletcher asked for today, but this is where delete/archive/pin-style
-                // actions get added next, per FLETCHTUNES-QUEUES.md.
+                // A plain menu, not a plugin system. Pin and Archive arrived 2026-12-13; Delete
+                // lives only in the Archived section now.
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     if (onPlayFromStart != null) {
                         DropdownMenuItem(
@@ -467,6 +500,18 @@ private fun QueueCard(
                             onClick = {
                                 showMenu = false
                                 onPlayFromStart()
+                            },
+                        )
+                    }
+                    if (onTogglePin != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(if (pinned) R.string.unpin_queue else R.string.pin_queue)) },
+                            leadingIcon = {
+                                Icon(painter = painterResource(R.drawable.ic_push_pin), contentDescription = null)
+                            },
+                            onClick = {
+                                showMenu = false
+                                onTogglePin()
                             },
                         )
                     }
@@ -491,9 +536,12 @@ private fun QueueCard(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.delete_queue)) },
+                        text = { Text(stringResource(if (archived) R.string.delete_queue_forever else R.string.archive_queue)) },
                         leadingIcon = {
-                            Icon(painter = painterResource(R.drawable.delete), contentDescription = null)
+                            Icon(
+                                painter = painterResource(if (archived) R.drawable.delete else R.drawable.archive),
+                                contentDescription = null,
+                            )
                         },
                         onClick = {
                             showMenu = false

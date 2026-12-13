@@ -10,6 +10,8 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.playback.queue.PodcastQueue
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
 
@@ -26,6 +28,12 @@ class YouTubePlaylistQueue(
     private val maxRetries = 3
 
     override val queueSourceKey: String? = "yt_playlist:$playlistId"
+
+    /** An episode tapped in a podcast feed (New Episodes, Episodes for later), not a playlist play. */
+    override fun podcastEpisodeToStart(): MediaMetadata? {
+        if (!PodcastQueue.isFeedPlaylist(playlistId)) return null
+        return initialSongs.getOrNull(startIndex)?.toMediaMetadata()?.takeIf { it.isEpisode }
+    }
 
     override suspend fun getInitialStatus(): Queue.Status {
         return withContext(IO) {

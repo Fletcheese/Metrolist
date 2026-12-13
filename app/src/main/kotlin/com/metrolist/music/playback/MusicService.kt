@@ -204,6 +204,7 @@ import com.metrolist.music.playback.alarm.MusicAlarmScheduler
 import com.metrolist.music.playback.alarm.MusicAlarmStore
 import com.metrolist.music.playback.audio.SilenceDetectorAudioProcessor
 import com.metrolist.music.playback.queues.EmptyQueue
+import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -1404,6 +1405,9 @@ class MusicService :
                 if (currentMetadata?.isEpisode == true && player.duration != C.TIME_UNSET) {
                     previousEpisodeDurationMs = player.duration
                 }
+                if (currentMetadata?.isEpisode == true && player.isPlaying && player.currentPosition > 0) {
+                    previousEpisodePosition = player.currentPosition
+                }
                 if (ticks % 4 == 0 && currentMetadata?.isEpisode == true && player.isPlaying && player.currentPosition > 0) {
                     previousEpisodePosition = player.currentPosition
                     saveEpisodePosition(currentMetadata.id, player.currentPosition)
@@ -1980,6 +1984,18 @@ class MusicService :
                 playQueue(queue, playWhenReady, restoringQueue, resumeBoardQueueId, newBoardQueue, shuffle)
             }
             return
+        }
+        // FletchTunes (2026-12-13): one episode started on its own goes into the pinned Podcasts
+        // queue rather than a queue of its own. Shuffle play, a resumed queue and a Listen
+        // Together guest keep the old path.
+        if (!restoringQueue && resumeBoardQueueId == null && !newBoardQueue && !shuffle) {
+            val listenTogetherGuest =
+                ::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom && !listenTogetherManager.isHost
+            val episode = if (listenTogetherGuest) null else queue.podcastEpisodeToStart()
+            if (episode != null) {
+                playInPodcastQueue(episode, playWhenReady)
+                return
+            }
         }
         // Detach from the outgoing QueueBoard row *before* the player's items change. Otherwise
         // the EVENT_TIMELINE_CHANGED fired by setMediaItem(s) below reaches
@@ -3152,6 +3168,16 @@ class MusicService :
             } else if (previousEpisodePosition > 0) {
                 saveEpisodePosition(episodeId, previousEpisodePosition)
             }
+            // The Podcasts queue keeps only episodes still to listen to.
+            if (episodeId != mediaItem?.mediaId &&
+                PodcastQueue.finishedOnLeave(
+                    playedThrough = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                    positionMs = previousEpisodePosition,
+                    durationMs = previousEpisodeDurationMs,
+                )
+            ) {
+                dropFinishedPodcastEpisode(episodeId)
+            }
         }
         previousEpisodeId = null
         previousEpisodePosition = 0L
@@ -3265,9 +3291,10 @@ class MusicService :
                 scope.launch(Dispatchers.IO) { markCachedIfFullyDownloaded(mediaId) }
             }
             // FletchTunes listened marker: the last episode in the queue played to its end.
-            player.currentMediaItem?.metadata?.takeIf { it.isEpisode }?.let { episode ->
+            val endedEpisodeId = player.currentMediaItem?.metadata?.takeIf { it.isEpisode }?.let { episode ->
                 previousEpisodePosition = 0L
                 markEpisodeFinished(episode.id, player.duration.takeIf { it != C.TIME_UNSET } ?: 0L)
+                episode.id
             }
 
             // Row 198: the queue ran out (repeat off, nothing after this song, or the playing last
@@ -3284,6 +3311,8 @@ class MusicService :
                     Timber.tag(TAG).d("Queue ended: back to its first song, paused")
                     recordActiveQueuePlayback()
                     queueBoard.nudgeSync(com.metrolist.music.playback.queue.QueueBoard.SyncNudge.FLUSH)
+                    // The Podcasts queue's last episode finished: it leaves the queue.
+                    endedEpisodeId?.let { dropFinishedPodcastEpisode(it) }
                 }
             }
 
@@ -4849,6 +4878,79 @@ class MusicService :
      * never triggered a save). Called from every queue-mutating event; cheap no-op if nothing
      * is playing or no board queue is active yet.
      */
+    /**
+     * FletchTunes (2026-12-13): plays [episode] in the pinned Podcasts queue. If that queue is in
+     * the player, the episode is jumped to, or put in at the current episode's place; otherwise
+     * QueueBoard puts it in the saved queue and the queue is loaded. Main thread.
+     */
+    private fun playInPodcastQueue(episode: com.metrolist.music.models.MediaMetadata, playWhenReady: Boolean) {
+        val generation = boardQueueGeneration
+        if (activeQueueBoardId == PodcastQueue.ID && player.mediaItemCount > 0) {
+            scope.launch(SilentHandler) {
+                val existing = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episode.id }
+                val target =
+                    if (existing != null) {
+                        existing
+                    } else {
+                        val at = player.currentMediaItemIndex.coerceAtLeast(0)
+                        player.addMediaItem(at, episode.toMediaItem())
+                        // Row 194: one playlist change per main-thread turn.
+                        kotlinx.coroutines.yield()
+                        at
+                    }
+                if (generation != boardQueueGeneration || target >= player.mediaItemCount) return@launch
+                Timber.tag(TAG).d("Podcasts queue: playing ${episode.id} at $target (${if (existing != null) "already queued" else "added"})")
+                if (target != player.currentMediaItemIndex) player.seekTo(target, 0L)
+                if (player.playbackState == STATE_IDLE) player.prepare()
+                player.playWhenReady = playWhenReady
+            }
+            return
+        }
+        scope.launch(SilentHandler) {
+            val (songs, index) =
+                runCatching { queueBoard.putInPodcastQueue(episode, getString(R.string.podcasts_queue_title)) }
+                    .onFailure { Timber.tag(TAG).e(it, "Failed to put episode in the Podcasts queue") }
+                    .getOrNull() ?: return@launch
+            if (generation != boardQueueGeneration || songs.isEmpty()) return@launch
+            Timber.tag(TAG).d("Podcasts queue: loading it at ${episode.id} ($index of ${songs.size})")
+            playQueue(
+                ListQueue(
+                    title = queueBoard.queueFlow(PodcastQueue.ID).first()?.title,
+                    items = songs.map { it.toMediaItem() },
+                    startIndex = index,
+                    sourceKey = PodcastQueue.SOURCE_KEY,
+                ),
+                playWhenReady = playWhenReady,
+                resumeBoardQueueId = PodcastQueue.ID,
+            )
+        }
+    }
+
+    /**
+     * FletchTunes (2026-12-13): a finished episode leaves the Podcasts queue, if that queue is
+     * playing. Run in a later turn, never inside the player callback that noticed it. The last
+     * episode empties the player, so QueueBoard is emptied directly (the player's own save skips
+     * an empty player).
+     */
+    private fun dropFinishedPodcastEpisode(episodeId: String) {
+        if (activeQueueBoardId != PodcastQueue.ID) return
+        scope.launch(SilentHandler) {
+            kotlinx.coroutines.yield()
+            if (activeQueueBoardId != PodcastQueue.ID) return@launch
+            val at = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episodeId } ?: return@launch
+            Timber.tag(TAG).d("Podcasts queue: $episodeId finished, taking it out")
+            if (player.mediaItemCount == 1) {
+                player.clearMediaItems()
+                enqueueBoardWrite {
+                    runCatching { queueBoard.removeFromPodcastQueue(episodeId) }
+                        .onFailure { Timber.tag(TAG).e(it, "Failed to empty the Podcasts queue") }
+                }
+            } else {
+                player.removeMediaItem(at)
+            }
+        }
+    }
+
     private fun syncActiveQueueToBoard() {
         val id = activeQueueBoardId ?: return
         if (player.mediaItemCount == 0) return

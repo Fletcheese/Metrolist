@@ -35,6 +35,8 @@ import com.metrolist.music.db.entities.QueueSyncEntity
 import com.metrolist.music.di.ApplicationScope
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.utils.EpisodeProgress
+import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.playback.queue.sync.PlaybackState
 import com.metrolist.music.playback.queue.sync.QueueContent
 import com.metrolist.music.playback.queue.sync.RemoteQueue
@@ -51,9 +53,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -76,6 +81,25 @@ class QueueBoard @Inject constructor(
 
     val activeQueues: Flow<List<QueueEntity>> = queueDao.getActiveQueues()
     val archivedQueues: Flow<List<QueueEntity>> = queueDao.getArchivedQueues()
+
+    // FletchTunes (2026-12-13): pinned queues, and queues archived by hand (QueueFlags.kt). The
+    // `archived` column stays the display flag: archived by hand, or by the weekly sweep.
+    private val pins = QueueIdSet(File(context.filesDir, "queue_pinned_ids"))
+    private val handArchived = QueueIdSet(File(context.filesDir, "queue_archived_ids"))
+
+    /** Ids of the pinned queues, live. */
+    val pinnedIds: StateFlow<Set<String>> = pins.ids
+
+    /** Queue id -> how many of its songs are podcast episodes (row 187's icon). */
+    val episodeCounts: Flow<Map<String, Int>> =
+        queueDao.episodeCounts().map { rows -> rows.associate { it.queueId to it.episodes } }
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            pins.load()
+            handArchived.load()
+        }
+    }
 
     /** Queue sync: what MusicService has loaded. Set by MusicService; read by the sync. */
     @Volatile var playerAttached = false
@@ -355,6 +379,8 @@ class QueueBoard @Inject constructor(
         mutex.withLock {
             shuffleOrderFile(id).delete()
             originalOrderFile(id).delete()
+            pins.set(id, false)
+            handArchived.set(id, false)
             queueDao.deleteQueue(id)
             // The sync row stays behind as the tombstone that tells the other devices.
             val state = queueDao.getSyncState(id) ?: QueueSyncEntity(queueId = id)
@@ -402,10 +428,196 @@ class QueueBoard @Inject constructor(
         }
     }
 
+    /** Restore from the archive (the Archived section's Restore, or a tap on an archived queue). */
     suspend fun unarchive(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             queueDao.unarchiveQueue(id, System.currentTimeMillis())
+            handArchived.set(id, false)
+            if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
             markPlaybackChanged(id)
+        }
+    }
+
+    /**
+     * The Queues tab's "Archive queue", which replaced Delete: hidden in the Archived section, kept,
+     * and archived on the other devices too. Playback of it, if it is playing, carries on.
+     */
+    suspend fun archive(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (queueDao.getQueueOnce(id) == null) return@withLock
+            handArchived.set(id, true)
+            queueDao.archiveQueue(id)
+            if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
+        }
+    }
+
+    /** "Pin queue": top of the Queues list, never auto-archived, on every device. */
+    suspend fun setPinned(id: String, pinned: Boolean) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (queueDao.getQueueOnce(id) == null) return@withLock
+            if (pins.set(id, pinned) && markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
+        }
+    }
+
+    // ---- Podcasts queue (2026-12-13, see PodcastQueue.kt) ------------------------------------
+
+    /**
+     * Puts [episode] in the Podcasts queue (making the queue if there is none, pinned, and bringing
+     * it out of the archive), where [PodcastQueue.place] says, after taking out episodes already
+     * finished. Returns the queue's songs in play order and the index to play from.
+     */
+    suspend fun putInPodcastQueue(episode: MediaMetadata, title: String): Pair<List<MediaMetadata>, Int> =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val id = PodcastQueue.ID
+                val now = System.currentTimeMillis()
+                val existing = queueDao.getQueueOnce(id)
+                val songIds = if (existing != null) queueDao.getSongMapsOnce(id).map { it.songId } else emptyList()
+                val pruned = PodcastQueue.prune(songIds, existing?.currentIndex ?: 0, finishedEpisodes(songIds), keepId = episode.id)
+                val placed = PodcastQueue.place(pruned.songIds, pruned.index, episode.id)
+                ensureSongsExist(listOf(episode))
+                val baseline = if (existing != null) originalOrderBaseline(id) else null
+                if (existing == null) pins.set(id, true)
+                handArchived.set(id, false)
+                queueDao.upsertQueue(
+                    QueueEntity(
+                        id = id,
+                        title = existing?.title ?: title,
+                        sourceKey = PodcastQueue.SOURCE_KEY,
+                        // Saved in play order; a changed song list has no valid shuffle order.
+                        shuffled = false,
+                        currentIndex = placed.index,
+                        currentSongId = episode.id,
+                        positionMs = 0L,
+                        songCount = placed.songIds.size,
+                        createdAt = existing?.createdAt ?: now,
+                        lastPlayedAt = now,
+                        archived = false,
+                    ),
+                )
+                shuffleOrderFile(id).delete()
+                queueDao.replaceSongMaps(id, placed.songIds.mapIndexed { index, songId -> QueueSongMapEntity(id, songId, index) })
+                if (existing == null) writeOriginalOrder(id, placed.songIds) else maintainOriginalOrder(id, baseline)
+                _activeQueueId.value = id
+                markContentChanged(id)
+                markPlaybackChanged(id)
+                nudgeSync(SyncNudge.FLUSH)
+                val songs = loadSongs(id)
+                songs to songs.indexOfFirst { it.id == episode.id }.coerceAtLeast(0)
+            }
+        }
+
+    /**
+     * Takes finished episodes out of the Podcasts queue while it is not in the player (finished in
+     * another queue, on another device, or in YouTube). The player's copy is pruned as it plays.
+     */
+    suspend fun prunePodcastQueue() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val id = PodcastQueue.ID
+            if (isLoadedInPlayer(id) || awaitingReload(id)) return@withLock
+            val queue = queueDao.getQueueOnce(id) ?: return@withLock
+            val songIds = queueDao.getSongMapsOnce(id).map { it.songId }
+            val pruned = PodcastQueue.prune(songIds, queue.currentIndex, finishedEpisodes(songIds))
+            if (pruned.songIds == songIds) return@withLock
+            writePodcastSongs(queue, pruned)
+        }
+    }
+
+    /**
+     * The player emptied the Podcasts queue by taking out its last, finished episode; the player's
+     * own save skips an empty queue, so the queue is emptied here.
+     */
+    suspend fun removeFromPodcastQueue(episodeId: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val id = PodcastQueue.ID
+            val queue = queueDao.getQueueOnce(id) ?: return@withLock
+            val songIds = queueDao.getSongMapsOnce(id).map { it.songId }
+            if (episodeId !in songIds) return@withLock
+            writePodcastSongs(queue, PodcastQueue.prune(songIds, queue.currentIndex, setOf(episodeId)))
+        }
+    }
+
+    private suspend fun writePodcastSongs(queue: QueueEntity, placement: PodcastQueue.Placement) {
+        val id = queue.id
+        val baseline = originalOrderBaseline(id)
+        val currentSongId = placement.songIds.getOrNull(placement.index)
+        queueDao.upsertQueue(
+            queue.copy(
+                shuffled = false,
+                currentIndex = placement.index,
+                currentSongId = currentSongId,
+                positionMs = if (currentSongId == queue.currentSongId) queue.positionMs else 0L,
+                songCount = placement.songIds.size,
+            ),
+        )
+        shuffleOrderFile(id).delete()
+        queueDao.replaceSongMaps(id, placement.songIds.mapIndexed { index, songId -> QueueSongMapEntity(id, songId, index) })
+        maintainOriginalOrder(id, baseline)
+        if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
+        markPlaybackChanged(id)
+    }
+
+    /**
+     * Queue sync: the Podcasts queue changed here and on another device since they last agreed.
+     * Settled without a prompt ([PodcastQueue.merge]); the caller then pushes the merged queue.
+     * False if there is nothing to merge into (no local queue, or the server's copy is deleted).
+     */
+    suspend fun applyPodcastMerge(remote: RemoteQueue): Boolean {
+        val applied = withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val id = remote.id
+                val content = remote.content?.takeUnless { remote.deleted } ?: return@withLock false
+                val existing = queueDao.getQueueOnce(id) ?: return@withLock false
+                val localSongs = loadSongs(id)
+                val localIds = localSongs.map { it.id }
+                val remoteSongs = content.songs.map { it.toMediaMetadata() }
+                val finished = finishedEpisodes((localIds + remoteSongs.map { it.id }).distinct()) - setOfNotNull(existing.currentSongId)
+                val merged = PodcastQueue.merge(localIds, remoteSongs.map { it.id }, finished)
+                ensureSongsExist(remoteSongs)
+                val index = merged.indexOf(existing.currentSongId).takeIf { it >= 0 } ?: 0
+                val baseline = originalOrderBaseline(id)
+                queueDao.upsertQueue(
+                    existing.copy(
+                        shuffled = false,
+                        currentIndex = index,
+                        currentSongId = merged.getOrNull(index),
+                        positionMs = if (merged.getOrNull(index) == existing.currentSongId) existing.positionMs else 0L,
+                        songCount = merged.size,
+                    ),
+                )
+                shuffleOrderFile(id).delete()
+                queueDao.replaceSongMaps(id, merged.mapIndexed { i, songId -> QueueSongMapEntity(id, songId, i) })
+                maintainOriginalOrder(id, baseline)
+                // Agreed with the server's revision; the merged content is this device's edit on top of it.
+                val state = queueDao.getSyncState(id) ?: QueueSyncEntity(queueId = id)
+                queueDao.upsertSyncState(
+                    state.copy(
+                        baseRev = remote.rev,
+                        syncedHash = content.hash(),
+                        localHash = currentHash(id),
+                        editedAt = System.currentTimeMillis(),
+                        editedBy = syncDeviceName(context),
+                        deleted = false,
+                    ),
+                )
+                true
+            }
+        }
+        if (applied) afterRemoteChange(remote.id)
+        return applied
+    }
+
+    /**
+     * Of [songIds], the episodes the listened marker calls played: the saved position merged with
+     * YouTube's progress seen this session (EpisodeProgress, the 11-08 rule).
+     */
+    private suspend fun finishedEpisodes(songIds: List<String>): Set<String> {
+        if (songIds.isEmpty()) return emptySet()
+        val rows = databaseDao.episodePositions(songIds).first().associateBy { it.id }
+        return songIds.filterTo(HashSet()) { songId ->
+            val row = rows[songId]
+            val percent = EpisodeProgress.percent(EpisodeResumeHints.youtubePercent(songId), row?.playbackPosition, row?.duration)
+            EpisodeProgress.isPlayed(percent)
         }
     }
 
@@ -421,7 +633,13 @@ class QueueBoard @Inject constructor(
 
     /** Hides (never deletes) any queue untouched for a week. Call this periodically, not on every action. */
     suspend fun sweepStaleQueues() = withContext(Dispatchers.IO) {
-        queueDao.archiveStaleQueues(System.currentTimeMillis() - QueueEntity.ARCHIVE_AFTER_MS)
+        mutex.withLock {
+            // Pinned queues are never auto-archived. Auto-archive stays on this device: each device
+            // works it out from lastPlayedAt, which syncs, so it is not a content edit.
+            val stale = queueDao.staleQueueIds(System.currentTimeMillis() - QueueEntity.ARCHIVE_AFTER_MS)
+            autoArchivable(stale, pins.get()).forEach { queueDao.archiveQueue(it) }
+        }
+        prunePodcastQueue()
     }
 
     private fun ensureSongsExist(items: List<MediaMetadata>) {
@@ -452,7 +670,7 @@ class QueueBoard @Inject constructor(
         val songIds = queueDao.getSongMapsOnce(id).map { it.songId }
         val order = if (queue.shuffled) readShuffleOrder(id) else null
         val original = originalOrderForHash(readOriginalOrder(id), realOrderOf(songIds, queue.shuffled, order))
-        return contentHash(queue.title, queue.sourceKey, queue.shuffled, songIds, order, original)
+        return contentHash(queue.title, queue.sourceKey, queue.shuffled, songIds, order, original, id in pins, id in handArchived)
     }
 
     /** Records a local content edit if [id]'s content really changed. True if it did. */
@@ -493,6 +711,9 @@ class QueueBoard @Inject constructor(
                 createdAt = queue.createdAt,
                 // A queue with no original order yet sends its real order, the same as its baseline.
                 originalOrder = readOriginalOrder(id) ?: savedRealOrder(id),
+                // Always sent, so the other device can tell "not pinned" from an older client's silence.
+                pinned = id in pins,
+                archived = id in handArchived,
             )
             Triple(content, content.hash(), queue.toPlaybackState())
         }
@@ -552,6 +773,8 @@ class QueueBoard @Inject constructor(
             if (remote.deleted || content == null) {
                 shuffleOrderFile(id).delete()
                 originalOrderFile(id).delete()
+                pins.set(id, false)
+                handArchived.set(id, false)
                 queueDao.deleteQueue(id)
                 queueDao.upsertSyncState(
                     (state ?: QueueSyncEntity(queueId = id)).copy(
@@ -579,6 +802,11 @@ class QueueBoard @Inject constructor(
                 null
             }
             val lastPlayedAt = maxOf(existing?.lastPlayedAt ?: 0L, playback?.lastPlayedAt ?: 0L, if (existing == null) remote.editedAt else 0L)
+            // An older client sends neither flag: keep this device's.
+            content.pinned?.let { pins.set(id, it) }
+            content.archived?.let { handArchived.set(id, it) }
+            val archived = id in handArchived ||
+                ((existing?.archived ?: false) && !playedRecently(lastPlayedAt) && id !in pins)
             queueDao.upsertQueue(
                 QueueEntity(
                     id = id,
@@ -591,7 +819,7 @@ class QueueBoard @Inject constructor(
                     songCount = songs.size,
                     createdAt = existing?.createdAt ?: content.createdAt.takeIf { it > 0 } ?: remote.editedAt,
                     lastPlayedAt = lastPlayedAt,
-                    archived = (existing?.archived ?: false) && !playedRecently(lastPlayedAt),
+                    archived = archived,
                 ),
             )
             queueDao.replaceSongMaps(id, songs.toSongMaps(id))
@@ -633,7 +861,11 @@ class QueueBoard @Inject constructor(
                 positionMs = playback.positionMs,
                 timestamp = lastPlayedAt,
             )
-            if (existing.archived && playedRecently(lastPlayedAt)) queueDao.unarchiveQueue(remote.id, lastPlayedAt)
+            // Played elsewhere brings an auto-archived queue back. One archived by hand stays until
+            // it is restored, which comes as a content change.
+            if (existing.archived && playedRecently(lastPlayedAt) && remote.id !in handArchived) {
+                queueDao.unarchiveQueue(remote.id, lastPlayedAt)
+            }
             val state = queueDao.getSyncState(remote.id) ?: QueueSyncEntity(queueId = remote.id)
             queueDao.upsertSyncState(state.copy(playbackAt = remote.playbackAt, playbackSyncedAt = remote.playbackAt))
             // Only a real move reloads the player. Reloading marks the queue played here, which

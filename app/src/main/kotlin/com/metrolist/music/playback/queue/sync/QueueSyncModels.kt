@@ -58,6 +58,13 @@ data class QueueContent(
      * "Restore original order" returns to. Older clients drop it; the Worker stores it untouched.
      */
     val originalOrder: List<String>? = null,
+    /**
+     * Pinned (top of the Queues list, never auto-archived) and archived by hand. A new client
+     * always sends both; an older one drops them, and a missing field means "leave this device's
+     * value", never unpin or restore. Only `true` goes into the hash, so older hashes stand.
+     */
+    val pinned: Boolean? = null,
+    val archived: Boolean? = null,
 )
 
 /** Where a queue is up to. Newest wins; never a conflict. */
@@ -120,6 +127,8 @@ fun contentHash(
     songIds: List<String>,
     shuffleOrder: List<Int>?,
     originalOrder: List<String>? = null,
+    pinned: Boolean = false,
+    archived: Boolean = false,
 ): String {
     val canonical = buildString {
         append(title).append('\u0000')
@@ -132,6 +141,8 @@ fun contentHash(
             append('\u0000').append("original:")
             originalOrder.joinTo(this, ",")
         }
+        if (pinned) append('\u0000').append("pinned")
+        if (archived) append('\u0000').append("archived")
     }
     return MessageDigest.getInstance("SHA-1").digest(canonical.toByteArray())
         .joinToString("") { "%02x".format(it) }
@@ -141,7 +152,7 @@ fun QueueContent.hash(): String {
     val ids = songs.map { it.id }
     val order = shuffleOrder?.takeIf { shuffled }
     val original = originalOrderForHash(originalOrder, realOrderOf(ids, shuffled, order))
-    return contentHash(title, sourceKey, shuffled, ids, order, original)
+    return contentHash(title, sourceKey, shuffled, ids, order, original, pinned == true, archived == true)
 }
 
 fun MediaMetadata.toSyncSong() = SyncSong(

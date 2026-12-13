@@ -18,6 +18,8 @@ import com.metrolist.music.db.entities.QueueSongMapEntity
 import com.metrolist.music.db.entities.QueueSyncEntity
 import kotlinx.coroutines.flow.Flow
 
+data class QueueEpisodeCount(val queueId: String, val episodes: Int)
+
 @Dao
 interface QueueDao {
     @Query("SELECT * FROM queue WHERE archived = 0 ORDER BY lastPlayedAt DESC")
@@ -50,6 +52,17 @@ interface QueueDao {
     /** The auto-archive sweep: anything untouched for ARCHIVE_AFTER_MS gets hidden, not deleted. */
     @Query("UPDATE queue SET archived = 1 WHERE archived = 0 AND lastPlayedAt < :cutoff")
     suspend fun archiveStaleQueues(cutoff: Long)
+
+    /** The sweep's candidates; QueueBoard leaves pinned queues out before archiving. */
+    @Query("SELECT id FROM queue WHERE archived = 0 AND lastPlayedAt < :cutoff")
+    suspend fun staleQueueIds(cutoff: Long): List<String>
+
+    /** FletchTunes (row 187): how many of each queue's songs are podcast episodes, for its icon. */
+    @Query(
+        "SELECT queue_song_map.queueId AS queueId, SUM(CASE WHEN song.isEpisode = 1 THEN 1 ELSE 0 END) AS episodes " +
+            "FROM queue_song_map JOIN song ON song.id = queue_song_map.songId GROUP BY queue_song_map.queueId",
+    )
+    fun episodeCounts(): Flow<List<QueueEpisodeCount>>
 
     @Query("UPDATE queue SET lastPlayedAt = :timestamp WHERE id = :id")
     suspend fun touch(id: String, timestamp: Long)

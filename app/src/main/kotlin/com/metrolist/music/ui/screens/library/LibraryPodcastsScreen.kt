@@ -482,6 +482,8 @@ fun LibraryPodcastsScreen(
                                                     title = downloadedEpisodesStr,
                                                     items = downloadedEpisodes.map { it.toMediaItem() },
                                                     startIndex = index,
+                                                    // FletchTunes: the tapped episode goes into the Podcasts queue.
+                                                    podcastSource = true,
                                                 ),
                                             )
                                         }

@@ -6,6 +6,7 @@
 package com.metrolist.music.playback.queues
 
 import androidx.media3.common.MediaItem
+import com.metrolist.music.extensions.metadata
 import com.metrolist.music.models.MediaMetadata
 
 class ListQueue(
@@ -25,6 +26,8 @@ class ListQueue(
      * into the queue; the songs after it go to the Autoplay list.
      */
     val songOnly: Boolean = false,
+    /** FletchTunes: the list is a show's episodes (a podcast page, Downloaded episodes). */
+    val podcastSource: Boolean = false,
 ) : Queue {
     override val preloadItem: MediaMetadata? = null
 
@@ -37,6 +40,12 @@ class ListQueue(
         } else {
             Queue.Status(title, items, startIndex, position)
         }
+
+    /** A tapped episode, from a show's list, a one-item start (Continue listening) or a single-song tap. */
+    override fun podcastEpisodeToStart(): MediaMetadata? {
+        if (!podcastSource && !songOnly && items.size != 1) return null
+        return items.getOrNull(startIndex)?.metadata?.takeIf { it.isEpisode }
+    }
 
     override fun hasNextPage(): Boolean = false
 
