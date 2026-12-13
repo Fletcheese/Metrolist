@@ -23,6 +23,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -59,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
+import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalDownloadUtil
 import androidx.media3.exoplayer.offline.Download
 import androidx.compose.ui.graphics.Color
@@ -204,7 +210,13 @@ fun QueuesScreen(
         val resolvedArchivedQueues = archivedQueues.orEmpty()
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(12.dp),
+            // The list runs behind the mini player and the bottom bar, so pad by them as the other
+            // tabs do. With 12.dp alone, a list that fitted the whole window could not scroll, and
+            // its last queues sat hidden under the mini player and bar (FletchTunes, 2026-12-13).
+            contentPadding = LocalPlayerAwareWindowInsets.current
+                .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                .add(WindowInsets(left = 12.dp, top = 12.dp, right = 12.dp, bottom = 12.dp))
+                .asPaddingValues(),
         ) {
             items(items = resolvedActiveQueues, key = { it.id }) { queue ->
                 QueueCard(
