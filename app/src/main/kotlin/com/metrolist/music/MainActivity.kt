@@ -837,7 +837,7 @@ class MainActivity : FragmentActivity() {
                 // FletchTunes (2026-12-13): the bottom bar shows on every page, detail pages
                 // included (artist, album, playlist, settings, the queue); upstream showed it only
                 // on the tab routes and search results. Only "wrapped" (full-screen story) hides it.
-                // The expanded player still slides it away, as before.
+                // Row 241 (12-13): it also stays up over the expanded player (playerBarPadding).
                 val shouldShowNavigationBar =
                     remember(currentRoute) {
                         currentRoute != "wrapped"
@@ -867,15 +867,20 @@ class MainActivity : FragmentActivity() {
                 // FletchTunes: the navigation rail's measured width (start inset included), set by the rail.
                 var railWidth by remember { mutableStateOf(NavigationBarHeight) }
 
+                // FletchTunes row 241: with the phone's bottom bar showing, the player sheet lives in
+                // the area above the bar (padded by the bar's height, less the system inset, which
+                // the player already pads its own controls by), so the bar stays visible and tappable
+                // over the expanded player and covers none of its controls. Both bounds are measured
+                // in that shorter area, which leaves the mini player exactly where it was.
+                val playerBarPadding = navPadding
                 val playerBottomSheetState =
                     rememberBottomSheetState(
                         dismissedBound = 0.dp,
                         collapsedBound =
                             bottomInset +
-                                (if (!showRail && shouldShowNavigationBar) navPadding else 0.dp) +
                                 (if (useNewMiniPlayerDesign) MiniPlayerBottomSpacing else 0.dp) +
                                 MiniPlayerHeight,
-                        expandedBound = maxHeight,
+                        expandedBound = maxHeight - playerBarPadding,
                     )
 
                 val playerReadyState =
@@ -1284,6 +1289,7 @@ class MainActivity : FragmentActivity() {
                                             state = playerBottomSheetState,
                                             navController = navController,
                                             pureBlack = pureBlack,
+                                            modifier = Modifier.padding(bottom = playerBarPadding),
                                         )
                                     }
 
@@ -1305,16 +1311,13 @@ class MainActivity : FragmentActivity() {
                                                     val navBarHeightPx = navigationBarHeight.toPx()
                                                     val totalHeightPx = navBarTotalHeight.toPx()
 
+                                                    // Row 241: no slide with the player's progress any
+                                                    // more; the bar stays up over the expanded player.
                                                     translationY =
                                                         if (navBarHeightPx == 0f) {
                                                             totalHeightPx
                                                         } else {
-                                                            // Read progress only during draw phase
-                                                            val progress = playerBottomSheetState.progress.coerceIn(0f, 1f)
-                                                            val slideOffset = totalHeightPx * progress
-                                                            val hideOffset =
-                                                                totalHeightPx * (1 - navBarHeightPx / bottomNavHeight.toPx())
-                                                            slideOffset + hideOffset
+                                                            totalHeightPx * (1 - navBarHeightPx / bottomNavHeight.toPx())
                                                         }
                                                 },
                                     )
