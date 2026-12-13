@@ -79,6 +79,7 @@ import com.metrolist.music.ui.screens.settings.AndroidAutoSection
 import com.metrolist.music.ui.screens.settings.DefaultAndroidAutoSectionsRaw
 import com.metrolist.music.ui.screens.settings.deserializeSections
 import com.metrolist.music.utils.DiscoverGenres
+import com.metrolist.music.utils.DiscoverStart
 import com.metrolist.music.utils.DiscoverMix
 import androidx.media3.session.MediaConstants
 import kotlinx.coroutines.delay
@@ -403,17 +404,24 @@ constructor(
                             ?.let { youtubePlaylistChildren("${MusicService.YOUTUBE_PLAYLIST}/$it", it) }
                             ?: emptyList()
 
-                    // FletchTunes Discover group: one folder per genre or mood row; its playlist
-                    // is resolved when the folder is opened, and its songs carry the ordinary
-                    // YouTube-playlist ids, so a tap starts that playlist as its own queue.
+                    // FletchTunes Discover group (row 236): one playable item per genre or mood
+                    // row, so a single tap resolves its playlist and plays it from the top as
+                    // its own queue (resolveMediaItems, AA_DISCOVER). Shuffle is the player's
+                    // Shuffle button, as for any queue. "discover/<row>" is still browsable
+                    // below for a car that cached the old folder.
                     AA_DISCOVER -> DiscoverGenres.ROWS.map { row ->
-                        browsableMediaItem(
-                            "$AA_DISCOVER/${row.id}",
-                            row.title,
-                            null,
-                            drawableUri(R.drawable.explore_outlined),
-                            MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                        )
+                        MediaItem.Builder()
+                            .setMediaId(discoverRowMediaId(row.id))
+                            .setMediaMetadata(
+                                MediaMetadata.Builder()
+                                    .setTitle(row.title)
+                                    .setSubtitle(context.getString(R.string.discover_group))
+                                    .setArtworkUri(drawableUri(R.drawable.explore_outlined))
+                                    .setIsPlayable(true)
+                                    .setIsBrowsable(false)
+                                    .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                                    .build(),
+                            ).build()
                     }
 
                     else ->
@@ -870,6 +878,24 @@ constructor(
                     playTappedEpisode(allSongs, allSongs.indexOfFirst { it.mediaId == songId })
                     val index = allSongs.indexOfFirst { it.mediaId == songId }.takeIf { it != -1 } ?: 0
                     songOnlySessionQueue(allSongs, index, startPositionMs) ?: defaultResult
+                }
+
+                // FletchTunes Discover row tapped in the car (row 236): resolve its playlist and
+                // play it from the top in playlist order, as a new queue like a playlist start.
+                AA_DISCOVER_PLAY -> {
+                    val rowId = path.getOrNull(1) ?: return defaultResult
+                    val start = DiscoverGenres.start(rowId) as? DiscoverStart.Ready ?: return defaultResult
+                    val songs = start.songs
+                        .filterExplicit(context.dataStore.get(HideExplicitKey, false))
+                        .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
+                        .map { it.toMediaItem() }
+                    if (songs.isEmpty()) return defaultResult
+                    sessionQueue(
+                        ListQueue(title = start.title, items = songs, sourceKey = "yt_playlist:${start.playlistId}"),
+                        songs,
+                        0,
+                        C.TIME_UNSET,
+                    )
                 }
 
                 MusicService.ARTIST -> {
@@ -1344,6 +1370,11 @@ constructor(
 internal const val AA_QUEUES = "queues"
 internal const val AA_DISCOVER_MIX = "discover_mix"
 internal const val AA_DISCOVER = "discover"
+
+/** A playable Discover row in the car: one tap plays its playlist (row 236). */
+internal const val AA_DISCOVER_PLAY = "discover_play"
+
+internal fun discoverRowMediaId(rowId: String) = "$AA_DISCOVER_PLAY/$rowId"
 
 /** The Discover group, Discover Mix, Liked songs and Downloaded songs lead the Playlists list. */
 internal const val PLAYLIST_BUILT_IN_COUNT = 4

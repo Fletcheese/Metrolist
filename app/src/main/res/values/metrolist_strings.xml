@@ -1065,4 +1065,8 @@
     <string name="discover_group_count">%d genre and mood playlists</string>
     <string name="discover_genre_finding">Finding %s…</string>
     <string name="discover_genre_not_found">YouTube Music has no %s playlist right now</string>
+    <string name="discover_genre_load_failed">Couldn\'t load the %s playlist, try again</string>
+    <string name="discover_genre_starting">Starting…</string>
+    <string name="discover_genre_hint">Tap to play, hold to open</string>
+    <string name="discover_genre_open">Open playlist</string>
 </resources>

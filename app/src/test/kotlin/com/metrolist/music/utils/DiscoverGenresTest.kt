@@ -10,8 +10,10 @@ import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.BrowseResult
 import com.metrolist.innertube.pages.MoodAndGenres
+import com.metrolist.innertube.pages.PlaylistPage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,7 +67,20 @@ class DiscoverGenresTest {
             searches += query
             return search[query]
         }
+
+        var playlistPages: Map<String, PlaylistPage?> = emptyMap()
+        val playlistCalls = mutableListOf<String>()
+
+        override suspend fun playlistPage(playlistId: String): PlaylistPage? {
+            playlistCalls += playlistId
+            return playlistPages[playlistId]
+        }
     }
+
+    private fun songs(vararg ids: String) = ids.map { SongItem(id = it, title = "Song $it", artists = emptyList(), thumbnail = "t") }
+
+    private fun playlistPage(title: String, songs: List<SongItem>, continuation: String? = null) =
+        PlaylistPage(playlist = playlist(title), songs = songs, songsContinuation = continuation, continuation = null)
 
     private val jazzPage = page(
         "Songs" to listOf(song),
@@ -247,6 +262,51 @@ class DiscoverGenresTest {
         catalog.tiles = listOf(tile("Jazz"))
         assertEquals("Muted Jazz", resolver.resolve(row)?.playlist?.title)
         assertEquals(2, catalog.tileCalls)
+    }
+
+    // start: what a tap plays (row 236)
+
+    private val jazzRow = DiscoverRow("jazz", "Jazz", listOf(DiscoverSource.Tile("Jazz")))
+
+    @Test
+    fun `a tap plays the resolved playlist's songs in playlist order, with its continuation`() = runBlocking {
+        val catalog = FakeCatalog(tiles = listOf(tile("Jazz")), pages = mapOf("Jazz" to jazzPage))
+        catalog.playlistPages = mapOf("RDCLAK_Muted_Jazz" to playlistPage("Muted Jazz", songs("a", "b", "c"), continuation = "next"))
+        val start = DiscoverResolver(catalog).start(jazzRow)
+        assertTrue(start is DiscoverStart.Ready)
+        start as DiscoverStart.Ready
+        assertEquals("RDCLAK_Muted_Jazz", start.playlistId)
+        assertEquals("Muted Jazz", start.title)
+        assertEquals(listOf("a", "b", "c"), start.songs.map { it.id })
+        assertEquals("next", start.continuation)
+    }
+
+    @Test
+    fun `nothing resolved is NotFound and no playlist is fetched`() = runBlocking {
+        val catalog = FakeCatalog(tiles = listOf(tile("Jazz")), pages = mapOf("Jazz" to page()))
+        assertEquals(DiscoverStart.NotFound, DiscoverResolver(catalog).start(jazzRow))
+        assertTrue(catalog.playlistCalls.isEmpty())
+    }
+
+    @Test
+    fun `a playlist that fails or is empty is LoadFailed and the next tap resolves again`() = runBlocking {
+        val catalog = FakeCatalog(tiles = listOf(tile("Jazz")), pages = mapOf("Jazz" to jazzPage))
+        val resolver = DiscoverResolver(catalog)
+        assertEquals(DiscoverStart.LoadFailed, resolver.start(jazzRow))
+        assertFalse(resolver.isCached(jazzRow))
+        catalog.playlistPages = mapOf("RDCLAK_Muted_Jazz" to playlistPage("Muted Jazz", emptyList()))
+        assertEquals(DiscoverStart.LoadFailed, resolver.start(jazzRow))
+        assertEquals(2, catalog.pageCalls)
+        catalog.playlistPages = mapOf("RDCLAK_Muted_Jazz" to playlistPage("Muted Jazz", songs("a")))
+        assertTrue(resolver.start(jazzRow) is DiscoverStart.Ready)
+        assertTrue(resolver.isCached(jazzRow))
+    }
+
+    @Test
+    fun `a blank page title falls back to the resolved playlist's title`() = runBlocking {
+        val catalog = FakeCatalog(tiles = listOf(tile("Jazz")), pages = mapOf("Jazz" to jazzPage))
+        catalog.playlistPages = mapOf("RDCLAK_Muted_Jazz" to playlistPage("", songs("a")))
+        assertEquals("Muted Jazz", (DiscoverResolver(catalog).start(jazzRow) as DiscoverStart.Ready).title)
     }
 
     // The row list itself

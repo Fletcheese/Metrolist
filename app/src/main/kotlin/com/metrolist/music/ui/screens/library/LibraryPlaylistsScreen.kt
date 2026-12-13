@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -89,6 +90,8 @@ import com.metrolist.music.extensions.normalizeForSearch
 import androidx.compose.ui.platform.LocalContext
 import com.metrolist.music.utils.DiscoverMix
 import com.metrolist.music.utils.DiscoverGenres
+import com.metrolist.music.LocalPlayerConnection
+import android.widget.Toast
 import com.metrolist.music.constants.DiscoverGroupExpandedKey
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
@@ -240,11 +243,36 @@ fun LibraryPlaylistsScreen(
     }
     val showDiscoverHeader = isOnline && (normalizedQuery.isBlank() || discoverRows.isNotEmpty())
 
+    // Row 236: a tap on a Discover row plays it at once; long-press or the chevron opens the page.
+    val playerConnection = LocalPlayerConnection.current
+    var startingDiscoverRow by remember { mutableStateOf<String?>(null) }
+    val openDiscoverPage: (String) -> Unit = { route ->
+        coroutineScope.launch { DiscoverGenres.open(context, navController, route.removePrefix(DiscoverGenres.ROUTE_PREFIX)) }
+    }
+
     val openRoute: (String) -> Unit = { route ->
         if (route == DiscoverMix.ROUTE) {
             coroutineScope.launch { DiscoverMix.open(context, navController) }
         } else if (route.startsWith(DiscoverGenres.ROUTE_PREFIX)) {
-            coroutineScope.launch { DiscoverGenres.open(context, navController, route.removePrefix(DiscoverGenres.ROUTE_PREFIX)) }
+            val rowId = route.removePrefix(DiscoverGenres.ROUTE_PREFIX)
+            if (playerConnection == null) {
+                openDiscoverPage(route)
+            } else if (startingDiscoverRow == null) {
+                startingDiscoverRow = rowId
+                // The list view shows "Starting…" on the row; the grid has no subtitle, so it gets a toast.
+                if (viewType == LibraryViewType.GRID) {
+                    DiscoverGenres.row(rowId)?.let {
+                        Toast.makeText(context, context.getString(R.string.discover_genre_finding, it.title), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                coroutineScope.launch {
+                    try {
+                        DiscoverGenres.play(context, playerConnection, rowId)
+                    } finally {
+                        startingDiscoverRow = null
+                    }
+                }
+            }
         } else {
             navController.navigate(route)
         }
@@ -578,6 +606,37 @@ fun LibraryPlaylistsScreen(
                     ) { item ->
                         if (item.discoverHeader) {
                             discoverHeaderContent(Modifier.animateItem())
+                        } else if (item.route?.startsWith(DiscoverGenres.ROUTE_PREFIX) == true) {
+                            val route = item.route
+                            val starting = startingDiscoverRow == route.removePrefix(DiscoverGenres.ROUTE_PREFIX)
+                            PlaylistListItem(
+                                playlist = item.playlist,
+                                autoPlaylist = true,
+                                subtitleOverride = stringResource(if (starting) R.string.discover_genre_starting else R.string.discover_genre_hint),
+                                trailingContent = {
+                                    if (starting) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.padding(12.dp).size(24.dp),
+                                        )
+                                    } else {
+                                        IconButton(onClick = { openDiscoverPage(route) }) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.navigate_next),
+                                                contentDescription = stringResource(R.string.discover_genre_open),
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .combinedClickable(
+                                            onClick = { openRoute(route) },
+                                            onLongClick = { openDiscoverPage(route) },
+                                        )
+                                        .animateItem(),
+                            )
                         } else if (item.autoPlaylist) {
                             PlaylistListItem(
                                 playlist = item.playlist,
@@ -667,6 +726,10 @@ fun LibraryPlaylistsScreen(
                                             onClick = {
                                                 item.route?.let(openRoute)
                                             },
+                                            // Discover rows: long-press opens the playlist page (a tap plays it).
+                                            onLongClick = item.route
+                                                ?.takeIf { it.startsWith(DiscoverGenres.ROUTE_PREFIX) }
+                                                ?.let { route -> { openDiscoverPage(route) } },
                                         )
                                         .animateItem(),
                             )

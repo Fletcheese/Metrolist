@@ -62,6 +62,13 @@ class MediaLibrarySessionCallbackTest {
     }
 
     @Test
+    fun `a Discover row in the car is a playable leaf, not a folder`() {
+        assertEquals("discover_play/jazz_focus", discoverRowMediaId("jazz_focus"))
+        assertFalse(isBrowsableMediaId(discoverRowMediaId("jazz_focus")))
+        assertFalse(isBrowsableMediaId(AA_DISCOVER_PLAY))
+    }
+
+    @Test
     fun `children are limited to the requested page`() {
         val children = listOf("one", "two", "three", "four", "five")
 

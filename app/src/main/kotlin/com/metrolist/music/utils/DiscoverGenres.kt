@@ -11,9 +11,13 @@ import androidx.navigation.NavController
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.BrowseEndpoint
 import com.metrolist.innertube.models.PlaylistItem
+import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.BrowseResult
 import com.metrolist.innertube.pages.MoodAndGenres
+import com.metrolist.innertube.pages.PlaylistPage
 import com.metrolist.music.R
+import com.metrolist.music.playback.PlayerConnection
+import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -133,7 +137,42 @@ object DiscoverGenres {
         return withContext(Dispatchers.IO) { resolver.resolve(row) }?.playlist?.id
     }
 
-    /** Library tap: resolve the row and open its playlist as a normal online playlist. */
+    /** The row's playlist and its first page of songs, ready to play (Library tap, car tap). */
+    suspend fun start(rowId: String): DiscoverStart {
+        val row = row(rowId) ?: return DiscoverStart.NotFound
+        return withContext(Dispatchers.IO) { resolver.start(row) }
+    }
+
+    /**
+     * Library tap (row 236): resolve the row and start playing its playlist straight away, from
+     * the top in playlist order, as a new queue exactly as the playlist page's Play button does
+     * (so the "keep shuffle across queues" setting decides shuffle). True when it started.
+     */
+    suspend fun play(
+        context: Context,
+        playerConnection: PlayerConnection,
+        rowId: String,
+    ): Boolean {
+        val row = row(rowId) ?: return false
+        val start = start(rowId)
+        if (start !is DiscoverStart.Ready) {
+            val message = if (start is DiscoverStart.NotFound) R.string.discover_genre_not_found else R.string.discover_genre_load_failed
+            Toast.makeText(context, context.getString(message, row.title), Toast.LENGTH_LONG).show()
+            return false
+        }
+        Timber.tag(TAG).d("play %s -> %s (%s), %d songs", row.id, start.title, start.playlistId, start.songs.size)
+        playerConnection.playQueue(
+            YouTubePlaylistQueue(
+                playlistId = start.playlistId,
+                playlistTitle = start.title,
+                initialSongs = start.songs,
+                initialContinuation = start.continuation,
+            ),
+        )
+        return true
+    }
+
+    /** Library long-press: resolve the row and open its playlist page without playing it. */
     suspend fun open(
         context: Context,
         navController: NavController,
@@ -153,6 +192,23 @@ object DiscoverGenres {
     }
 }
 
+/** What a Discover row gives when it is played. */
+sealed interface DiscoverStart {
+    /** The resolved playlist and its first page of songs, in playlist order. */
+    data class Ready(
+        val playlistId: String,
+        val title: String,
+        val songs: List<SongItem>,
+        val continuation: String?,
+    ) : DiscoverStart
+
+    /** No source gave a playlist (offline, or YouTube changed its tiles and search). */
+    data object NotFound : DiscoverStart
+
+    /** A playlist was found but its songs would not load, or it had none. */
+    data object LoadFailed : DiscoverStart
+}
+
 /** What the resolver needs from YouTube Music, so the choice logic can be tested without a network. */
 interface DiscoverCatalog {
     /** Every tile on the Moods & genres page, or null on failure. */
@@ -163,6 +219,9 @@ interface DiscoverCatalog {
 
     /** Featured-playlist search results, or null on failure. */
     suspend fun searchPlaylists(query: String): List<PlaylistItem>?
+
+    /** A playlist's first page of songs, or null on failure. */
+    suspend fun playlistPage(playlistId: String): PlaylistPage?
 }
 
 object YouTubeDiscoverCatalog : DiscoverCatalog {
@@ -178,6 +237,9 @@ object YouTubeDiscoverCatalog : DiscoverCatalog {
             .getOrNull()
             ?.items
             ?.filterIsInstance<PlaylistItem>()
+
+    override suspend fun playlistPage(playlistId: String): PlaylistPage? =
+        YouTube.playlist(playlistId).onFailure { reportException(it) }.getOrNull()
 }
 
 data class DiscoverResolution(
@@ -215,6 +277,25 @@ class DiscoverResolver(
             return resolution
         }
         return null
+    }
+
+    /**
+     * The row's playlist with its first page of songs, in playlist order. A playlist that will
+     * not load or is empty is dropped from the cache, so the next tap resolves the row afresh.
+     */
+    suspend fun start(row: DiscoverRow): DiscoverStart {
+        val resolution = resolve(row) ?: return DiscoverStart.NotFound
+        val page = catalog.playlistPage(resolution.playlist.id)
+        if (page == null || page.songs.isEmpty()) {
+            synchronized(this) { cache.remove(row.id) }
+            return DiscoverStart.LoadFailed
+        }
+        return DiscoverStart.Ready(
+            playlistId = resolution.playlist.id,
+            title = page.playlist.title.ifBlank { resolution.playlist.title },
+            songs = page.songs,
+            continuation = page.songsContinuation,
+        )
     }
 
     /** Tiles are kept for the process: their params do not change, only the playlists behind them. */
