@@ -29,7 +29,9 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.models.EpisodeItem
 import com.metrolist.innertube.models.PlaylistItem
+import com.metrolist.innertube.models.PodcastItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.filterExplicit
 import com.metrolist.innertube.models.filterVideoSongs
@@ -42,8 +44,11 @@ import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.Song
+import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toggleRepeatMode
+import com.metrolist.music.playback.queue.PodcastQueue
+import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.ArtistNameAliases
@@ -790,13 +795,25 @@ constructor(
      */
     fun playFromVoiceSearch(query: String, extras: Map<String, String?>) {
         scope.launch {
+            try {
+                playFromVoiceSearchNow(query, extras)
+            } finally {
+                // MainActivity promoted the service for this request; a request that played
+                // nothing must not leave it in the foreground.
+                service.releaseVoiceForegroundIfIdle()
+            }
+        }
+    }
+
+    private suspend fun playFromVoiceSearchNow(query: String, extras: Map<String, String?>) {
+        run {
             if (query.isBlank()) {
                 if (service.player.mediaItemCount > 0) {
                     service.player.play()
                 } else {
                     queueBoard.mostRecentQueue()?.first?.id?.let { resumeBoardQueue(it) }
                 }
-                return@launch
+                return
             }
             val request = MediaItem.Builder()
                 .setRequestMetadata(
@@ -809,12 +826,12 @@ constructor(
                 try {
                     withContext(Dispatchers.IO) { resolveMediaItems(listOf(request), 0, C.TIME_UNSET) }
                 } catch (_: HandledByService) {
-                    return@launch
+                    return
                 } catch (e: Exception) {
                     reportException(e)
-                    return@launch
+                    return
                 }
-            if (result.mediaItems.isEmpty()) return@launch
+            if (result.mediaItems.isEmpty()) return
             service.player.setMediaItems(result.mediaItems, result.startIndex, result.startPositionMs)
             service.player.prepare()
             service.player.play()
@@ -850,6 +867,7 @@ constructor(
                 MusicService.SONG -> {
                     val songId = path.getOrNull(1) ?: return defaultResult
                     val allSongs = database.songsByCreateDateAsc().first().map { it.toMediaItem() }
+                    playTappedEpisode(allSongs, allSongs.indexOfFirst { it.mediaId == songId })
                     val index = allSongs.indexOfFirst { it.mediaId == songId }.takeIf { it != -1 } ?: 0
                     songOnlySessionQueue(allSongs, index, startPositionMs) ?: defaultResult
                 }
@@ -858,6 +876,7 @@ constructor(
                     val songId = path.getOrNull(2) ?: return defaultResult
                     val artistId = path.getOrNull(1) ?: return defaultResult
                     val songs = database.artistSongsByCreateDateAsc(artistId).first().map { it.toMediaItem() }
+                    playTappedEpisode(songs, songs.indexOfFirst { it.mediaId == songId })
                     val index = songs.indexOfFirst { it.mediaId == songId }.takeIf { it != -1 } ?: 0
                     songOnlySessionQueue(songs, index, startPositionMs) ?: defaultResult
                 }
@@ -867,6 +886,7 @@ constructor(
                     val albumId = path.getOrNull(1) ?: return defaultResult
                     val albumWithSongs = database.albumWithSongs(albumId).first() ?: return defaultResult
                     val songs = albumWithSongs.songs.map { it.toMediaItem() }
+                    playTappedEpisode(songs, songs.indexOfFirst { it.mediaId == songId })
                     sessionQueue(
                         ListQueue(title = albumWithSongs.album.title, items = songs, sourceKey = "album:$albumId"),
                         songs,
@@ -910,6 +930,7 @@ constructor(
                         if (items.isEmpty()) return defaultResult
                         sessionQueue(queue, items, items.indices.random(), C.TIME_UNSET, shuffle = true)
                     } else {
+                        playTappedEpisode(items, songs.indexOfFirst { it.id == songId })
                         sessionQueue(
                             queue,
                             items,
@@ -938,6 +959,7 @@ constructor(
                         if (songs.isEmpty()) return defaultResult
                         sessionQueue(queue, songs, songs.indices.random(), C.TIME_UNSET, shuffle = true)
                     } else {
+                        playTappedEpisode(songs, songs.indexOfFirst { it.mediaId.endsWith(songId) })
                         sessionQueue(
                             queue,
                             songs,
@@ -959,6 +981,8 @@ constructor(
                         // collection; anything else is a song search.
                         val voice = VoiceQuery.parse(spokenQuery, voiceExtras)
                         voiceCollection(voice, startPositionMs)?.let { return it }
+                        // A show or an episode plays in the Podcasts queue (returns only if none was found).
+                        voicePodcast(voice)
                         searchQuery = voice.name.ifBlank { spokenQuery }
                     }
 
@@ -1014,11 +1038,19 @@ constructor(
                             // FletchTunes: nothing in the results is a strong match, so play what
                             // YouTube ranks first (the online results follow the local ones).
                             VoiceSearchMatcher.findBest(searchQuery, snapshot)
-                                ?: snapshot.getOrNull(allLocalSongs.size)
-                                ?: snapshot.firstOrNull()
+                                ?: run {
+                                    // FletchTunes: no strong song match; an episode whose title
+                                    // has every spoken word plays in the Podcasts queue.
+                                    voiceEpisode(searchQuery, strict = true)?.let { playInPodcastQueue(it) }
+                                    snapshot.getOrNull(allLocalSongs.size) ?: snapshot.firstOrNull()
+                                }
                         } else {
                             searchResults.firstOrNull { it.id == songId }
                         }
+
+                    // FletchTunes (design question 5): an episode, from a car search result or a
+                    // voice request, goes into the pinned Podcasts queue rather than its own queue.
+                    selectedSong?.takeIf { it.song.isEpisode }?.let { playInPodcastQueue(it.toMediaMetadata()) }
 
                     if(context.dataStore.get(AutoRadioQueueKey, true)) {
                         val radioQueue = YouTubeQueue.radio(selectedSong?.toMediaMetadata() ?: return defaultResult)
@@ -1129,6 +1161,88 @@ constructor(
             }
         }
         return null
+    }
+
+    /**
+     * FletchTunes (2026-12-13, design question 5): an episode started from the car or by voice
+     * plays in the pinned Podcasts queue, by the in-app rules (jump to it if queued, else in at
+     * the current episode's place). MusicService.playQueue() routes a one-episode list there;
+     * the session is then told playback is handled, so it sets no songs of its own.
+     */
+    private suspend fun playInPodcastQueue(episode: com.metrolist.music.models.MediaMetadata): Nothing {
+        withContext(Dispatchers.Main) {
+            service.playQueue(ListQueue(title = episode.title, items = listOf(episode.toMediaItem()), songOnly = true))
+        }
+        throw HandledByService()
+    }
+
+    /** A car tap on an episode in a list: the Podcasts queue. Returns, doing nothing, for music. */
+    private suspend fun playTappedEpisode(items: List<MediaItem>, index: Int) {
+        PodcastQueue.tappedEpisode(items, index) { it.metadata?.isEpisode == true }
+            ?.metadata
+            ?.let { playInPodcastQueue(it) }
+    }
+
+    /**
+     * FletchTunes: a voice request for a show ("the Hard Fork podcast", "the latest episode of
+     * Hard Fork") plays its newest unfinished episode; one for an episode ("episode <title>")
+     * plays that episode; an open query that is exactly a subscribed show's name plays the show.
+     * All in the Podcasts queue. Returns, doing nothing, when nothing podcast-shaped matched.
+     */
+    private suspend fun voicePodcast(voice: VoiceQuery) {
+        if (voice.name.isBlank()) return
+        when (voice.kind) {
+            VoiceQuery.Kind.PODCAST -> {
+                voiceShow(voice.name, strict = false)?.let { showId -> newestUnfinishedEpisode(showId)?.let { playInPodcastQueue(it) } }
+                voiceEpisode(voice.name, strict = false)?.let { playInPodcastQueue(it) }
+            }
+            VoiceQuery.Kind.EPISODE -> voiceEpisode(voice.name, strict = false)?.let { playInPodcastQueue(it) }
+            VoiceQuery.Kind.ANY ->
+                voiceShow(voice.name, strict = true)?.let { showId -> newestUnfinishedEpisode(showId)?.let { playInPodcastQueue(it) } }
+            else -> Unit
+        }
+    }
+
+    /** A show's browse id: a subscribed show by name, else (unless [strict]) YouTube's podcast search. */
+    private suspend fun voiceShow(name: String, strict: Boolean): String? {
+        val subscribed = database.subscribedPodcasts().first()
+        VoiceNameMatcher.bestIndex(name, subscribed.map { it.title }, strict)?.let { return subscribed[it].id }
+        if (strict) return null
+        val shows = runCatching {
+            YouTube.search(name, YouTube.SearchFilter.FILTER_PODCAST).getOrNull()?.items?.filterIsInstance<PodcastItem>()
+        }.getOrNull().orEmpty()
+        if (shows.isEmpty()) return null
+        return shows[VoiceNameMatcher.bestIndex(name, shows.map { it.title }, strict = false) ?: 0].id
+    }
+
+    /** The show's newest episode not yet listened to (PodcastQueue.showEpisodeToPlay). */
+    private suspend fun newestUnfinishedEpisode(showId: String): com.metrolist.music.models.MediaMetadata? {
+        val episodes = runCatching { YouTube.podcast(showId).getOrNull()?.episodes }.getOrNull().orEmpty()
+        if (episodes.isEmpty()) return null
+        val local = database.episodePositions(episodes.map { it.id }).first()
+        val progress = EpisodeProgress.merge(
+            episodes.map { EpisodeProgress.Ref(it.id, it.playbackProgressPercent, it.duration) },
+            local,
+        )
+        val id = PodcastQueue.showEpisodeToPlay(episodes.map { it.id }, progress) ?: return null
+        return episodes.first { it.id == id }.toMediaMetadata()
+    }
+
+    /**
+     * An episode by title: one already in the library first, then YouTube's episode search.
+     * [strict] needs every spoken word in the title (used for open queries, so a song request
+     * with no strong song match is not hijacked by a loosely similar episode).
+     */
+    private suspend fun voiceEpisode(name: String, strict: Boolean): com.metrolist.music.models.MediaMetadata? {
+        if (name.isBlank()) return null
+        val local = database.searchSongsExtended(name, 50).first().filter { it.song.isEpisode }
+        VoiceNameMatcher.bestIndex(name, local.map { it.song.title }, strict)?.let { return local[it].toMediaMetadata() }
+        val online = runCatching {
+            YouTube.search(name, YouTube.SearchFilter.FILTER_EPISODE).getOrNull()?.items?.filterIsInstance<EpisodeItem>()
+        }.getOrNull().orEmpty()
+        if (online.isEmpty()) return null
+        val index = VoiceNameMatcher.bestIndex(name, online.map { it.title }, strict) ?: if (strict) return null else 0
+        return online[index].toMediaMetadata()
     }
 
     /**

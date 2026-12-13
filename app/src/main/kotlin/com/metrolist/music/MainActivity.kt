@@ -183,6 +183,7 @@ import com.metrolist.music.playback.DownloadUtil
 import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.PlayerConnection
+import com.metrolist.music.playback.VoiceQuery
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.AccountSettingsDialog
 import com.metrolist.music.ui.component.AppNavigationBar
@@ -1653,11 +1654,33 @@ class MainActivity : FragmentActivity() {
      */
     private fun handleVoicePlayIntent(intent: Intent) {
         if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
+        // FletchTunes (2026-12-13): a task whose first intent was a voice request is relaunched
+        // with that action after an app update or from Recents, without the query extra; that
+        // used to start playback on its own (a blank query resumes the last queue).
+        if (!VoiceQuery.isFreshRequest(intent.hasExtra(SearchManager.QUERY), intent.flags)) {
+            intent.action = null
+            return
+        }
         val query = intent.getStringExtra(SearchManager.QUERY).orEmpty()
         val extras = intent.extras?.let { bundle ->
             bundle.keySet().associateWith { key -> bundle.getString(key) }
         }.orEmpty()
         intent.action = null
+        // FletchTunes (row 81, 2026-12-13): resolving the query can take many seconds (YouTube
+        // searches), and by then this activity may be behind the lock screen. Android then refuses
+        // the foreground start Media3 asks for when playback begins
+        // (ForegroundServiceStartNotAllowedException) and blocks audio focus, so the request ends
+        // paused at 0. Promote the service now, while this activity is in front; MusicService
+        // drops the promotion again if the request plays nothing (releaseVoiceForegroundIfIdle).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                ContextCompat.startForegroundService(this, Intent(this, MusicService::class.java))
+            } catch (e: ForegroundServiceStartNotAllowedException) {
+                Timber.w(e, "Voice request: cannot promote the playback service")
+            } catch (e: IllegalStateException) {
+                Timber.w(e, "Voice request: failed to promote the playback service")
+            }
+        }
         lifecycleScope.launch {
             val connection = withTimeoutOrNull(10_000L) {
                 while (playerConnection == null) delay(100)

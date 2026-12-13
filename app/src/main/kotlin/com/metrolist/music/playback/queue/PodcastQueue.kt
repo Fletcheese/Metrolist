@@ -72,6 +72,24 @@ object PodcastQueue {
     }
 
     /**
+     * Android Auto and voice (2026-12-13, design question 5): the item a car tap or a resolved
+     * search picked, when it is an episode. The caller then starts it in the Podcasts queue, by
+     * the same rules as an in-app tap; anything else (music, a Shuffle tile, an id that was not
+     * found, so [index] is -1) keeps the old path.
+     */
+    fun <T> tappedEpisode(items: List<T>, index: Int, isEpisode: (T) -> Boolean): T? =
+        items.getOrNull(index)?.takeIf(isEpisode)
+
+    /**
+     * A voice request that names a show rather than an episode: the newest episode not yet
+     * listened to (the listened marker's 95% / last-minute rule, merged with YouTube's progress).
+     * [episodeIds] is the show's list as YouTube gives it, newest first. If every episode is
+     * finished, the newest plays, so the request still does something.
+     */
+    fun showEpisodeToPlay(episodeIds: List<String>, progress: Map<String, Int>): String? =
+        episodeIds.firstOrNull { !EpisodeProgress.isPlayed(progress[it]) } ?: episodeIds.firstOrNull()
+
+    /**
      * Kind, for the Queues list icon: the Podcasts queue, or any queue whose songs are more than
      * half episodes, is a podcast queue.
      */

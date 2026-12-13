@@ -5312,6 +5312,21 @@ class MusicService :
             stopOnFailure = true,
         )
 
+    /**
+     * FletchTunes (row 81): MainActivity promotes the service when a voice request arrives, so
+     * playback can still start after the phone locks. If the request played nothing, step back
+     * out of the foreground (keeping any notification) so the service is not held there idle.
+     */
+    fun releaseVoiceForegroundIfIdle() {
+        // A Podcasts-queue start finishes asynchronously, so look again a little later.
+        scope.launch {
+            delay(10_000L)
+            if (!::player.isInitialized || player.playWhenReady) return@launch
+            runCatching { ServiceCompat.stopForeground(this@MusicService, ServiceCompat.STOP_FOREGROUND_DETACH) }
+                .onFailure { Timber.tag(TAG).w(it, "Voice request: failed to leave the foreground") }
+        }
+    }
+
     private fun tryEnsureForegroundWithLatestNotification(): Boolean =
         startForegroundSafely(
             notification = latestMediaNotification ?: createFallbackForegroundNotification(),

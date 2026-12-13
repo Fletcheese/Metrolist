@@ -49,6 +49,59 @@ class VoiceQueryTest {
     }
 
     @Test
+    fun `podcast wordings name the show`() {
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("Hard Fork podcast"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play the Hard Fork podcast on FletchTunes"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play podcast Hard Fork"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play the latest episode of Hard Fork"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("the newest episode of the Hard Fork podcast"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play the latest Hard Fork episode"))
+    }
+
+    @Test
+    fun `episode wordings name the episode`() {
+        assertEquals(VoiceQuery(Kind.EPISODE, "The AI Bubble"), VoiceQuery.parse("play episode The AI Bubble"))
+        assertEquals(VoiceQuery(Kind.EPISODE, "The AI Bubble"), VoiceQuery.parse("the podcast episode called The AI Bubble"))
+    }
+
+    @Test
+    fun `the word podcast wins over a song focus`() {
+        // Row 81 finding: "Hard Fork podcast" played the song "Hard Fork".
+        val audio = mapOf(VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/audio")
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("Hard Fork podcast", audio))
+        assertEquals(Kind.SONG, VoiceQuery.parse("Hard Fork", audio).kind)
+    }
+
+    @Test
+    fun `a podcast focus or genre extra makes it a podcast request`() {
+        val focus = mapOf(VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/podcast")
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("Hard Fork", focus))
+        val withTitle = mapOf(
+            VoiceQuery.EXTRA_GENRE to "Podcasts",
+            VoiceQuery.EXTRA_TITLE to "The AI Bubble",
+            VoiceQuery.EXTRA_ALBUM to "Hard Fork",
+        )
+        assertEquals(VoiceQuery(Kind.EPISODE, "The AI Bubble"), VoiceQuery.parse("The AI Bubble", withTitle))
+        val showOnly = mapOf(VoiceQuery.EXTRA_GENRE to "podcast", VoiceQuery.EXTRA_ALBUM to "Hard Fork")
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("hard fork", showOnly))
+    }
+
+    @Test
+    fun `a relaunched voice task does not play again`() {
+        assertTrue(VoiceQuery.isFreshRequest(hasQueryExtra = true, intentFlags = 0x10000000))
+        // After an app update the task restarts with the action but no query (2026-12-13, 11:55).
+        assertFalse(VoiceQuery.isFreshRequest(hasQueryExtra = false, intentFlags = 0x8000))
+        assertFalse(VoiceQuery.isFreshRequest(hasQueryExtra = true, intentFlags = VoiceQuery.FLAG_LAUNCHED_FROM_HISTORY))
+    }
+
+    @Test
+    fun `music requests are unchanged`() {
+        assertEquals(VoiceQuery(Kind.PLAYLIST, "driving"), VoiceQuery.parse("play my driving playlist"))
+        assertEquals(VoiceQuery(Kind.ARTIST, "Six60"), VoiceQuery.parse("songs by Six60"))
+        assertEquals(VoiceQuery(Kind.ANY, "Hard Fork"), VoiceQuery.parse("play Hard Fork"))
+    }
+
+    @Test
     fun `anything else is an open query`() {
         assertEquals(VoiceQuery(Kind.ANY, "Hello by Adele"), VoiceQuery.parse("play Hello by Adele"))
     }
