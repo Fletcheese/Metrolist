@@ -88,6 +88,8 @@ import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
 import androidx.compose.ui.platform.LocalContext
 import com.metrolist.music.utils.DiscoverMix
+import com.metrolist.music.utils.DiscoverGenres
+import com.metrolist.music.constants.DiscoverGroupExpandedKey
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.utils.rememberIsOnline
@@ -106,6 +108,8 @@ private data class VisiblePlaylistItem(
     val route: String? = null,
     // Offline mode: how many of this playlist's songs are downloaded.
     val offlineCount: Int? = null,
+    // FletchTunes: the "Discover" group's collapsible header row.
+    val discoverHeader: Boolean = false,
 )
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -223,11 +227,61 @@ fun LibraryPlaylistsScreen(
     val downloadedCounts by viewModel.downloadedCounts.collectAsStateWithLifecycle()
 
     val showDiscoverMix = isOnline && isLoggedIn && matchesNormalizedQuery(normalizedQuery, discoverMixPlaylist.playlist.name)
+
+    // FletchTunes "Discover" group: genre and mood rows resolved live on tap (utils/DiscoverGenres.kt).
+    val (discoverExpanded, onDiscoverExpandedChange) = rememberPreference(DiscoverGroupExpandedKey, true)
+    val discoverGroupName = stringResource(R.string.discover_group)
+    val discoverRows = remember(isOnline, normalizedQuery, discoverExpanded) {
+        when {
+            !isOnline -> emptyList()
+            normalizedQuery.isBlank() -> if (discoverExpanded) DiscoverGenres.ROWS else emptyList()
+            else -> DiscoverGenres.ROWS.filter { matchesNormalizedQuery(normalizedQuery, it.title) }
+        }
+    }
+    val showDiscoverHeader = isOnline && (normalizedQuery.isBlank() || discoverRows.isNotEmpty())
+
     val openRoute: (String) -> Unit = { route ->
         if (route == DiscoverMix.ROUTE) {
             coroutineScope.launch { DiscoverMix.open(context, navController) }
+        } else if (route.startsWith(DiscoverGenres.ROUTE_PREFIX)) {
+            coroutineScope.launch { DiscoverGenres.open(context, navController, route.removePrefix(DiscoverGenres.ROUTE_PREFIX)) }
         } else {
             navController.navigate(route)
+        }
+    }
+
+    val discoverHeaderContent = @Composable { modifier: Modifier ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = modifier
+                .fillMaxWidth()
+                .clickable { onDiscoverExpandedChange(!discoverExpanded) }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.explore_outlined),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+            ) {
+                Text(
+                    text = discoverGroupName,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = stringResource(R.string.discover_group_count, DiscoverGenres.ROWS.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+            Icon(
+                painter = painterResource(if (discoverExpanded) R.drawable.expand_less else R.drawable.expand_more),
+                contentDescription = null,
+            )
         }
     }
 
@@ -249,6 +303,8 @@ fun LibraryPlaylistsScreen(
         filteredPlaylists,
         isOnline,
         downloadedCounts,
+        showDiscoverHeader,
+        discoverRows,
         showDiscoverMix,
         showLikedPlaylist,
         showDownloadedPlaylist,
@@ -258,6 +314,30 @@ fun LibraryPlaylistsScreen(
         topSize,
     ) {
         buildList {
+            if (showDiscoverHeader) {
+                add(
+                    VisiblePlaylistItem(
+                        key = "discoverGroupHeader",
+                        playlist = discoverMixPlaylist,
+                        autoPlaylist = true,
+                        discoverHeader = true,
+                    ),
+                )
+            }
+            discoverRows.forEach { row ->
+                add(
+                    VisiblePlaylistItem(
+                        key = "discoverGenre_${row.id}",
+                        playlist = Playlist(
+                            playlist = PlaylistEntity(id = "discover_${row.id}", name = row.title),
+                            songCount = 0,
+                            songThumbnails = emptyList(),
+                        ),
+                        autoPlaylist = true,
+                        route = DiscoverGenres.routeOf(row),
+                    ),
+                )
+            }
             if (showDiscoverMix) {
                 add(
                     VisiblePlaylistItem(
@@ -494,9 +574,11 @@ fun LibraryPlaylistsScreen(
                     items(
                         items = visibleResults,
                         key = { it.key },
-                        contentType = { CONTENT_TYPE_PLAYLIST },
+                        contentType = { if (it.discoverHeader) CONTENT_TYPE_HEADER else CONTENT_TYPE_PLAYLIST },
                     ) { item ->
-                        if (item.autoPlaylist) {
+                        if (item.discoverHeader) {
+                            discoverHeaderContent(Modifier.animateItem())
+                        } else if (item.autoPlaylist) {
                             PlaylistListItem(
                                 playlist = item.playlist,
                                 autoPlaylist = true,
@@ -568,9 +650,12 @@ fun LibraryPlaylistsScreen(
                     items(
                         items = visibleResults,
                         key = { it.key },
-                        contentType = { CONTENT_TYPE_PLAYLIST },
+                        span = { if (it.discoverHeader) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
+                        contentType = { if (it.discoverHeader) CONTENT_TYPE_HEADER else CONTENT_TYPE_PLAYLIST },
                     ) { item ->
-                        if (item.autoPlaylist) {
+                        if (item.discoverHeader) {
+                            discoverHeaderContent(Modifier.animateItem())
+                        } else if (item.autoPlaylist) {
                             PlaylistGridItem(
                                 playlist = item.playlist,
                                 fillMaxWidth = true,

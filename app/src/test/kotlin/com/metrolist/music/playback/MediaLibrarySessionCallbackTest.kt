@@ -57,6 +57,8 @@ class MediaLibrarySessionCallbackTest {
         assertTrue(isBrowsableMediaId(AA_QUEUES))
         assertTrue(isBrowsableMediaId(AA_DISCOVER_MIX))
         assertFalse(isBrowsableMediaId("$AA_QUEUES/queue-id"))
+        assertTrue(isBrowsableMediaId(AA_DISCOVER))
+        assertTrue(isBrowsableMediaId("$AA_DISCOVER/jazz_focus"))
     }
 
     @Test

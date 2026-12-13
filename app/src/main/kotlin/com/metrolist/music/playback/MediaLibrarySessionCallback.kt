@@ -73,6 +73,7 @@ import com.metrolist.music.playback.queue.QueueBoard
 import com.metrolist.music.ui.screens.settings.AndroidAutoSection
 import com.metrolist.music.ui.screens.settings.DefaultAndroidAutoSectionsRaw
 import com.metrolist.music.ui.screens.settings.deserializeSections
+import com.metrolist.music.utils.DiscoverGenres
 import com.metrolist.music.utils.DiscoverMix
 import androidx.media3.session.MediaConstants
 import kotlinx.coroutines.delay
@@ -397,10 +398,28 @@ constructor(
                             ?.let { youtubePlaylistChildren("${MusicService.YOUTUBE_PLAYLIST}/$it", it) }
                             ?: emptyList()
 
+                    // FletchTunes Discover group: one folder per genre or mood row; its playlist
+                    // is resolved when the folder is opened, and its songs carry the ordinary
+                    // YouTube-playlist ids, so a tap starts that playlist as its own queue.
+                    AA_DISCOVER -> DiscoverGenres.ROWS.map { row ->
+                        browsableMediaItem(
+                            "$AA_DISCOVER/${row.id}",
+                            row.title,
+                            null,
+                            drawableUri(R.drawable.explore_outlined),
+                            MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                        )
+                    }
+
                     else ->
                         when {
                             parentId.startsWith("${MusicService.YOUTUBE_PLAYLIST}/") ->
                                 youtubePlaylistChildren(parentId, parentId.removePrefix("${MusicService.YOUTUBE_PLAYLIST}/"))
+
+                            parentId.startsWith("$AA_DISCOVER/") ->
+                                DiscoverGenres.playlistId(parentId.removePrefix("$AA_DISCOVER/"))
+                                    ?.let { youtubePlaylistChildren("${MusicService.YOUTUBE_PLAYLIST}/$it", it) }
+                                    ?: emptyList()
 
                             else -> emptyList()
                         }
@@ -530,6 +549,13 @@ constructor(
                 val likedSongCount = database.likedSongsCount().first()
                 val downloadedSongCount = downloadUtil.downloads.value.size
                 listOf(
+                    browsableMediaItem(
+                        AA_DISCOVER,
+                        context.getString(R.string.discover_group),
+                        context.getString(R.string.discover_group_count, DiscoverGenres.ROWS.size),
+                        drawableUri(R.drawable.explore_outlined),
+                        MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                    ),
                     browsableMediaItem(
                         AA_DISCOVER_MIX,
                         context.getString(R.string.discover_mix),
@@ -1203,9 +1229,10 @@ constructor(
 /** FletchTunes browse-tree nodes, kept here rather than in MusicService. */
 internal const val AA_QUEUES = "queues"
 internal const val AA_DISCOVER_MIX = "discover_mix"
+internal const val AA_DISCOVER = "discover"
 
-/** Discover Mix, Liked songs and Downloaded songs lead the Playlists list. */
-internal const val PLAYLIST_BUILT_IN_COUNT = 3
+/** The Discover group, Discover Mix, Liked songs and Downloaded songs lead the Playlists list. */
+internal const val PLAYLIST_BUILT_IN_COUNT = 4
 
 /** How long a "play" with nothing loaded waits for MusicService's own queue restore. */
 private const val RESTORE_WAIT_MS = 3_000L
@@ -1229,6 +1256,8 @@ internal fun isBrowsableMediaId(mediaId: String): Boolean =
     mediaId == MusicService.ROOT ||
         mediaId == AA_QUEUES ||
         mediaId == AA_DISCOVER_MIX ||
+        mediaId == AA_DISCOVER ||
+        mediaId.startsWith("$AA_DISCOVER/") ||
         mediaId == MusicService.SONG ||
         mediaId == MusicService.ARTIST ||
         mediaId == MusicService.ALBUM ||
