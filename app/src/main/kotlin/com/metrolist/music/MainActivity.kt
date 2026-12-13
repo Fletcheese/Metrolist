@@ -160,6 +160,7 @@ import com.metrolist.music.constants.MiniPlayerBottomSpacing
 import com.metrolist.music.constants.MiniPlayerHeight
 import com.metrolist.music.constants.NavigationBarAnimationSpec
 import com.metrolist.music.constants.NavigationBarHeight
+import com.metrolist.music.constants.BottomNavBarHeight
 import com.metrolist.music.constants.PauseListenHistoryKey
 import com.metrolist.music.constants.PauseSearchHistoryKey
 import com.metrolist.music.constants.PreferredLyricsProvider
@@ -833,16 +834,13 @@ class MainActivity : FragmentActivity() {
                 val inSearchScreen by remember {
                     derivedStateOf { currentRoute?.startsWith("search/") == true }
                 }
-                val navigationItemRoutes =
-                    remember(navigationItems) {
-                        navigationItems.map { it.route }.toSet()
-                    }
-
+                // FletchTunes (2026-12-13): the bottom bar shows on every page, detail pages
+                // included (artist, album, playlist, settings, the queue); upstream showed it only
+                // on the tab routes and search results. Only "wrapped" (full-screen story) hides it.
+                // The expanded player still slides it away, as before.
                 val shouldShowNavigationBar =
-                    remember(currentRoute, navigationItemRoutes) {
-                        currentRoute == null ||
-                            navigationItemRoutes.contains(currentRoute) ||
-                            currentRoute!!.startsWith("search/")
+                    remember(currentRoute) {
+                        currentRoute != "wrapped"
                     }
 
                 val isLandscape = configuration.containerDpSize.width > configuration.containerDpSize.height
@@ -850,15 +848,18 @@ class MainActivity : FragmentActivity() {
 
                 val showRail = !forceBottomNav && (isLandscape || isTablet) && !inSearchScreen
 
+                // FletchTunes: the phone's bottom bar is 68 dp with labels (Material's 80 dp, less
+                // 12), or the Slim setting's 64 dp without; the rail keeps NavigationBarHeight.
+                val bottomNavHeight = if (slimNav) SlimNavBarHeight else BottomNavBarHeight
                 val navPadding =
                     if (shouldShowNavigationBar && !showRail) {
-                        if (slimNav) SlimNavBarHeight else NavigationBarHeight
+                        bottomNavHeight
                     } else {
                         0.dp
                     }
 
                 val navigationBarHeight by animateDpAsState(
-                    targetValue = if (shouldShowNavigationBar && !showRail) NavigationBarHeight else 0.dp,
+                    targetValue = if (shouldShowNavigationBar && !showRail) bottomNavHeight else 0.dp,
                     animationSpec = NavigationBarAnimationSpec,
                     label = "navBarHeight",
                 )
@@ -889,10 +890,11 @@ class MainActivity : FragmentActivity() {
                         shouldShowNavigationBar,
                         playerBottomSheetState.isDismissed,
                         showRail,
+                        bottomNavHeight,
                     ) {
                         var bottom = bottomInset
                         if (shouldShowNavigationBar && !showRail) {
-                            bottom += NavigationBarHeight
+                            bottom += bottomNavHeight
                         }
                         if (!playerBottomSheetState.isDismissed) bottom += MiniPlayerHeight
                         windowsInsets
@@ -1273,7 +1275,7 @@ class MainActivity : FragmentActivity() {
                                 }
 
                             // Pre-calculate values for graphicsLayer to avoid reading state during composition
-                            val navBarTotalHeight = bottomInset + NavigationBarHeight
+                            val navBarTotalHeight = bottomInset + bottomNavHeight
 
                             if (!showRail && currentRoute != "wrapped") {
                                 Box {
@@ -1311,7 +1313,7 @@ class MainActivity : FragmentActivity() {
                                                             val progress = playerBottomSheetState.progress.coerceIn(0f, 1f)
                                                             val slideOffset = totalHeightPx * progress
                                                             val hideOffset =
-                                                                totalHeightPx * (1 - navBarHeightPx / NavigationBarHeight.toPx())
+                                                                totalHeightPx * (1 - navBarHeightPx / bottomNavHeight.toPx())
                                                             slideOffset + hideOffset
                                                         }
                                                 },

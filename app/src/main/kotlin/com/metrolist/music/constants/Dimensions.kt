@@ -19,6 +19,9 @@ const val CONTENT_TYPE_PLAYLIST = 5
 
 val NavigationBarHeight = 80.dp
 val SlimNavBarHeight = 64.dp
+
+/** FletchTunes: the phone bottom bar with labels, 12 dp under Material's 80 dp; every item stays well over 48 dp tall. */
+val BottomNavBarHeight = 68.dp
 val MiniPlayerHeight = 64.dp
 val MinMiniPlayerHeight = 16.dp
 val MiniPlayerBottomSpacing = 8.dp // Space between MiniPlayer and NavigationBar
