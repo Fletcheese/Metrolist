@@ -66,6 +66,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import timber.log.Timber
 
 @Singleton
 class QueueBoard @Inject constructor(
@@ -801,6 +802,7 @@ class QueueBoard @Inject constructor(
             } else {
                 null
             }
+            if (takePlayback) adoptSyncedEpisodePosition(remote.playback)
             val lastPlayedAt = maxOf(existing?.lastPlayedAt ?: 0L, playback?.lastPlayedAt ?: 0L, if (existing == null) remote.editedAt else 0L)
             // An older client sends neither flag: keep this device's.
             content.pinned?.let { pins.set(id, it) }
@@ -866,6 +868,7 @@ class QueueBoard @Inject constructor(
             if (existing.archived && playedRecently(lastPlayedAt) && remote.id !in handArchived) {
                 queueDao.unarchiveQueue(remote.id, lastPlayedAt)
             }
+            adoptSyncedEpisodePosition(playback)
             val state = queueDao.getSyncState(remote.id) ?: QueueSyncEntity(queueId = remote.id)
             queueDao.upsertSyncState(state.copy(playbackAt = remote.playbackAt, playbackSyncedAt = remote.playbackAt))
             // Only a real move reloads the player. Reloading marks the queue played here, which
@@ -874,6 +877,24 @@ class QueueBoard @Inject constructor(
                 existing.positionMs != playback.positionMs
         }
         if (applied) afterRemoteChange(remote.id)
+    }
+
+    /**
+     * Row 252: an episode's own position (song.playbackPosition, which the listened marker and
+     * restoreEpisodePosition read) is kept per device, and the synced queue's position is the only
+     * copy of another device's. Starting another episode in the Podcasts queue resets that queue
+     * position to 0, so it was lost: on 12-16 the 6T reached the episode the Pixel had stopped in
+     * with nothing to resume from. Saving the synced current episode's position as it arrives
+     * keeps it whatever later happens to the queue (furthest wins, see
+     * [EpisodeProgress.syncedPositionToSave]). Call inside the mutex, on the IO dispatcher.
+     */
+    private suspend fun adoptSyncedEpisodePosition(playback: PlaybackState?) {
+        val songId = playback?.currentSongId ?: return
+        if (playback.positionMs < EpisodeProgress.MIN_SAVED_POSITION_MS) return
+        if (databaseDao.song(songId).first()?.song?.isEpisode != true) return
+        val position = EpisodeProgress.syncedPositionToSave(databaseDao.getPlaybackPosition(songId), playback.positionMs) ?: return
+        databaseDao.updatePlaybackPosition(songId, position)
+        Timber.d("Queue sync: saved episode $songId at ${position}ms from another device")
     }
 
     private fun playedRecently(lastPlayedAt: Long) =

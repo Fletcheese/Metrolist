@@ -37,6 +37,21 @@ object EpisodeProgress {
 
     fun isPlayed(percent: Int?): Boolean = percent != null && percent >= PLAYED_PERCENT
 
+    /** Positions under this are not saved (matches MusicService.saveEpisodePosition). */
+    const val MIN_SAVED_POSITION_MS = 3_000L
+
+    /**
+     * Row 252: queue sync brought another device's position for an episode (the synced queue's
+     * current song). Returns the position to save locally, or null to keep the local one: the
+     * furthest wins, as everywhere else in the listened marker, so a finished episode (saved at its
+     * full length) is never pulled back, and a position too short to save is ignored.
+     */
+    fun syncedPositionToSave(localPositionMs: Long?, syncedPositionMs: Long?): Long? {
+        if (syncedPositionMs == null || syncedPositionMs < MIN_SAVED_POSITION_MS) return null
+        if (localPositionMs != null && localPositionMs >= syncedPositionMs) return null
+        return syncedPositionMs
+    }
+
     /** One episode as a list knows it: its id, YouTube's playbackProgress, and its length. */
     data class Ref(
         val id: String,

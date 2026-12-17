@@ -75,4 +75,34 @@ class EpisodeProgressTest {
         val progress = mapOf("a" to 100, "b" to 40, "c" to 97)
         assertEquals(listOf("b", "c", "d"), EpisodeProgress.unplayed(listOf("a", "b", "c", "d"), progress, "c") { it })
     }
+
+    // Row 252: another device's position, arriving with the synced queue.
+
+    @Test
+    fun syncedPositionIsSavedWhenNothingLocal() {
+        // The 12-16 case: never played on this device, stopped part-way on the other.
+        assertEquals(1_800_000L, EpisodeProgress.syncedPositionToSave(null, 1_800_000L))
+        assertEquals(1_800_000L, EpisodeProgress.syncedPositionToSave(0L, 1_800_000L))
+    }
+
+    @Test
+    fun syncedPositionFurthestWins() {
+        assertEquals(1_800_000L, EpisodeProgress.syncedPositionToSave(600_000L, 1_800_000L))
+        assertNull(EpisodeProgress.syncedPositionToSave(2_400_000L, 1_800_000L))
+        assertNull(EpisodeProgress.syncedPositionToSave(1_800_000L, 1_800_000L))
+    }
+
+    @Test
+    fun syncedPositionNeverUnfinishesAnEpisode() {
+        // Finished here (saved at its full length): a part-way position from elsewhere is not taken.
+        assertNull(EpisodeProgress.syncedPositionToSave(3_932_000L, 2_000_000L))
+    }
+
+    @Test
+    fun syncedPositionTooShortOrMissingIsIgnored() {
+        assertNull(EpisodeProgress.syncedPositionToSave(null, null))
+        assertNull(EpisodeProgress.syncedPositionToSave(null, 0L))
+        assertNull(EpisodeProgress.syncedPositionToSave(null, 2_999L))
+        assertEquals(3_000L, EpisodeProgress.syncedPositionToSave(null, 3_000L))
+    }
 }
