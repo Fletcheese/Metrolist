@@ -216,6 +216,7 @@ import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
 import com.metrolist.music.utils.EpisodeProgress
+import com.metrolist.music.utils.EpisodeReleaseDate
 import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.ScrobbleManager
@@ -527,6 +528,38 @@ class MusicService :
 
     private fun isListenTogetherGuest(): Boolean =
         ::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom && !listenTogetherManager.isHost
+
+    /** Episode ids whose release date was looked up this run and not found, so they are asked once. */
+    private val releaseDateMisses = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * FletchTunes: when an episode becomes current and its row has no release date, ask YouTube once
+     * and store it in `song.date`, where the full player reads it (offline and after a restart too).
+     */
+    private fun observeEpisodeReleaseDate() {
+        currentMediaMetadata
+            .map { metadata -> metadata?.takeIf { it.isEpisode && it.uploadEntityId == null }?.id }
+            .distinctUntilChanged()
+            .collectLatest(scope) { episodeId ->
+                if (episodeId == null || episodeId in releaseDateMisses) return@collectLatest
+                if (withContext(Dispatchers.IO) { database.songEntity(episodeId)?.date } != null) return@collectLatest
+                val result = withContext(Dispatchers.IO) { YouTube.releaseDateText(episodeId) }
+                    .onFailure { if (it is CancellationException) throw it }
+                val text = result.getOrNull()
+                val date = EpisodeReleaseDate.parse(text)
+                Timber.tag(TAG).d("Release date for $episodeId: '$text' -> $date")
+                if (date == null) {
+                    // A network failure is tried again next time; an answer with no usable date is not.
+                    if (result.isSuccess) releaseDateMisses += episodeId
+                    return@collectLatest
+                }
+                // The player writes the episode's row as it starts; give it a few seconds to appear.
+                repeat(5) {
+                    if (withContext(Dispatchers.IO) { database.updateReleaseDate(episodeId, date) } > 0) return@collectLatest
+                    delay(2_000L)
+                }
+            }
+    }
 
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
 
@@ -1327,6 +1360,7 @@ class MusicService :
             dataStore.data.map { it[PodcastSeekOnSkipKey] ?: true }.distinctUntilChanged().collect { cachedPodcastSeekOnSkip = it }
         }
         observeSponsorBlock()
+        observeEpisodeReleaseDate()
         scope.launch {
             dataStore.data.map { it[DisableLoadMoreWhenRepeatAllKey] ?: false }.distinctUntilChanged().collect { cachedDisableLoadMoreWhenRepeatAll = it }
         }

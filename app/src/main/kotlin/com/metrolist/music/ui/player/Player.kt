@@ -184,6 +184,7 @@ import com.metrolist.music.ui.theme.PlayerColorExtractor
 import com.metrolist.music.ui.theme.PlayerSliderColors
 import com.metrolist.music.ui.utils.ShowMediaInfo
 import com.metrolist.music.ui.utils.ShowOffsetDialog
+import com.metrolist.music.utils.EpisodeReleaseDate
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberEnumPreference
@@ -1143,6 +1144,24 @@ fun BottomSheetPlayer(
                                 )
                             }
                         }
+                    }
+
+                    // FletchTunes: an episode's release date, from its stored row; hidden when unknown.
+                    val releaseDate =
+                        currentSong?.song
+                            ?.takeIf { mediaMetadata.isEpisode && it.id == mediaMetadata.id }
+                            ?.date
+                            ?.toLocalDate()
+                    if (releaseDate != null) {
+                        Text(
+                            text = EpisodeReleaseDate.label(releaseDate),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextBackgroundColor.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
                     }
                 }
 

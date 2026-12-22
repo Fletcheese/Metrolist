@@ -17,7 +17,31 @@ data class PlayerResponse(
     val videoDetails: VideoDetails?,
     @SerialName("playbackTracking")
     val playbackTracking: PlaybackTracking?,
+    // FletchTunes: the release date of an episode. WEB_REMIX answers with microformatDataRenderer,
+    // WEB with playerMicroformatRenderer; both carry an ISO publishDate, even on an unplayable answer.
+    val microformat: Microformat? = null,
 ) {
+    /** The ISO 8601 publish date ("2026-05-21T13:32:24-07:00" or "2026-05-21"), when the answer has one. */
+    val publishDate: String?
+        get() = microformat?.let {
+            it.microformatDataRenderer?.publishDate
+                ?: it.playerMicroformatRenderer?.publishDate
+                ?: it.microformatDataRenderer?.uploadDate
+                ?: it.playerMicroformatRenderer?.uploadDate
+        }
+
+    @Serializable
+    data class Microformat(
+        val microformatDataRenderer: DateRenderer? = null,
+        val playerMicroformatRenderer: DateRenderer? = null,
+    ) {
+        @Serializable
+        data class DateRenderer(
+            val publishDate: String? = null,
+            val uploadDate: String? = null,
+        )
+    }
+
     @Serializable
     data class PlayabilityStatus(
         val status: String,

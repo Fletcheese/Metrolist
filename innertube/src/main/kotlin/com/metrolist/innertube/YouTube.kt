@@ -2924,6 +2924,27 @@ object YouTube {
             innerTube.player(client, videoId, playlistId, signatureTimestamp, poToken).body<PlayerResponse>()
         }
 
+    /**
+     * FletchTunes: the raw release date of a video or podcast episode, or null when YouTube gives none.
+     * First the player answer's microformat (an ISO date, present even when the answer is not
+     * playable); then the watch page's date line from `next` on WEB ("Dec 14, 2026",
+     * "Streamed live on May 21, 2026", "1 day ago"), which the caller parses.
+     */
+    suspend fun releaseDateText(videoId: String): Result<String?> =
+        runCatching {
+            val iso = player(videoId = videoId, client = WEB_REMIX).getOrNull()?.publishDate
+            if (!iso.isNullOrBlank()) return@runCatching iso
+            innerTube
+                .next(WEB, videoId, null, null, null, null)
+                .body<NextResponse>()
+                .contents.twoColumnWatchNextResults
+                ?.results
+                ?.results
+                ?.content
+                ?.firstNotNullOfOrNull { it?.videoPrimaryInfoRenderer?.dateText?.simpleText }
+                ?.takeIf { it.isNotBlank() }
+        }
+
     suspend fun registerPlayback(
         videoId: String,
         clientPlaybackNonce: String,

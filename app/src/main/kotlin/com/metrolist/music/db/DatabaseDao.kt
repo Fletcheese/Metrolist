@@ -1679,6 +1679,11 @@ interface DatabaseDao {
     @Query("UPDATE artist SET thumbnailUrl = :thumbnailUrl WHERE id = :artistId")
     fun updateArtistThumbnail(artistId: String, thumbnailUrl: String)
 
+    // FletchTunes: an episode's release date (see EpisodeReleaseDate). One column, so a row written
+    // meanwhile by the player or a sync is not overwritten. Returns the rows changed (0 = no row yet).
+    @Query("UPDATE song SET date = :date WHERE id = :songId")
+    fun updateReleaseDate(songId: String, date: LocalDateTime): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insert(song: SongEntity): Long
 
