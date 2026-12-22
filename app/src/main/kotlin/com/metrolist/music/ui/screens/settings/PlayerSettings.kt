@@ -67,6 +67,8 @@ import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.constants.SkipSilenceInstantKey
 import com.metrolist.music.constants.SkipSilenceKey
 import com.metrolist.music.constants.StopMusicOnTaskClearKey
+import com.metrolist.music.constants.SponsorBlockEnabledKey
+import com.metrolist.music.constants.PodcastSeekOnSkipKey
 import com.metrolist.music.constants.VarispeedKey
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.EnumDialog
@@ -205,6 +207,14 @@ fun PlayerSettings(
     val (stopMusicOnTaskClear, onStopMusicOnTaskClearChange) = rememberPreference(
         StopMusicOnTaskClearKey,
         defaultValue = false
+    )
+    val (sponsorBlockEnabled, onSponsorBlockEnabledChange) = rememberPreference(
+        SponsorBlockEnabledKey,
+        defaultValue = true
+    )
+    val (podcastSeekOnSkip, onPodcastSeekOnSkipChange) = rememberPreference(
+        PodcastSeekOnSkipKey,
+        defaultValue = true
     )
     val (pauseOnMute, onPauseOnMuteChange) = rememberPreference(
         PauseOnMute,
@@ -998,6 +1008,57 @@ fun PlayerSettings(
                     },
                     onClick = { onAutoSkipNextOnErrorChange(!autoSkipNextOnError) }
                 )
+            )
+        )
+
+        Spacer(modifier = Modifier.height(27.dp))
+
+        // FletchTunes rows 255 and 256: podcast seeking and SponsorBlock.
+        Material3SettingsGroup(
+            title = stringResource(R.string.podcasts_queue_title),
+            items = listOf(
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.skip_next),
+                    title = { Text(stringResource(R.string.sponsorblock)) },
+                    description = { Text(stringResource(R.string.sponsorblock_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = sponsorBlockEnabled,
+                            onCheckedChange = onSponsorBlockEnabledChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (sponsorBlockEnabled) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onSponsorBlockEnabledChange(!sponsorBlockEnabled) }
+                ),
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.fast_forward),
+                    title = { Text(stringResource(R.string.podcast_seek_on_skip)) },
+                    description = { Text(stringResource(R.string.podcast_seek_on_skip_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = podcastSeekOnSkip,
+                            onCheckedChange = onPodcastSeekOnSkipChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (podcastSeekOnSkip) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onPodcastSeekOnSkipChange(!podcastSeekOnSkip) }
+                ),
             )
         )
 

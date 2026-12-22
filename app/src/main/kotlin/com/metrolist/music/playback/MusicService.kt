@@ -43,6 +43,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.common.Format
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -260,6 +261,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import com.metrolist.music.playback.sponsorblock.SponsorBlockClient
+import com.metrolist.music.playback.sponsorblock.SponsorBlockSkipper
+import com.metrolist.music.constants.PodcastSeekOnSkipKey
+import com.metrolist.music.constants.SponsorBlockEnabledKey
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.time.LocalDateTime
@@ -434,6 +439,95 @@ class MusicService :
     private var taskCleared = false
     private var lastSavedPlayerState: PersistPlayerState? = null
     private var mediaSession: MediaLibrarySession? = null
+
+    // FletchTunes (row 255, after upstream #6128): system Previous/Next seek within an episode.
+    @Volatile private var cachedPodcastSeekOnSkip = true
+    private val podcastPresses = PodcastSkipPresses()
+
+    /**
+     * The player the media session drives. Headset, car, notification and lock-screen
+     * Previous/Next all reach the session as seekToPrevious/seekToNext, so wrapping it here
+     * covers every system control without touching the in-app buttons.
+     */
+    private fun sessionPlayer(exoPlayer: ExoPlayer): Player =
+        object : ForwardingPlayer(exoPlayer) {
+            override fun seekToNext() {
+                if (!seekWithinEpisode(wrappedPlayer, forward = true)) super.seekToNext()
+            }
+
+            override fun seekToPrevious() {
+                if (!seekWithinEpisode(wrappedPlayer, forward = false)) super.seekToPrevious()
+            }
+
+            // Keep Next enabled on the last episode in the queue, where it can still seek.
+            override fun isCommandAvailable(command: Int): Boolean =
+                super.isCommandAvailable(command) || (command == Player.COMMAND_SEEK_TO_NEXT && podcastSeekActive(wrappedPlayer))
+
+            override fun getAvailableCommands(): Player.Commands {
+                val commands = super.getAvailableCommands()
+                return if (!commands.contains(Player.COMMAND_SEEK_TO_NEXT) && podcastSeekActive(wrappedPlayer)) {
+                    commands.buildUpon().add(Player.COMMAND_SEEK_TO_NEXT).build()
+                } else {
+                    commands
+                }
+            }
+        }
+
+    private fun podcastSeekActive(target: Player): Boolean =
+        PodcastSeek.canSeek(target.currentMediaItem?.metadata, cachedPodcastSeekOnSkip) && !target.isCurrentMediaItemLive
+
+    /** Seeks within the current episode; false means change track as usual. */
+    private fun seekWithinEpisode(
+        target: Player,
+        forward: Boolean,
+    ): Boolean {
+        val metadata = target.currentMediaItem?.metadata
+        if (metadata == null || !podcastSeekActive(target)) {
+            podcastPresses.reset()
+            return false
+        }
+        if (!podcastPresses.shouldSeek(metadata.id, forward)) return false
+        val duration = target.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        target.seekTo(PodcastSeek.target(target.currentPosition, duration, forward))
+        return true
+    }
+
+    /**
+     * FletchTunes (row 256): SponsorBlock for podcast episodes, after upstream Metrolist v14.
+     * Fetches an episode's sponsor, self-promo and interaction segments when it starts and seeks
+     * past them while it plays.
+     */
+    private fun observeSponsorBlock() {
+        combine(
+            currentMediaMetadata,
+            dataStore.data.map { it[SponsorBlockEnabledKey] ?: true }.distinctUntilChanged(),
+        ) { metadata, enabled -> metadata to enabled }
+            .distinctUntilChanged { old, new -> old.first?.id == new.first?.id && old.second == new.second }
+            .collectLatest(scope) { (metadata, enabled) ->
+                    val segments = SponsorBlockClient.shared.segments(metadata, enabled)
+                    if (metadata == null || segments.isEmpty()) return@collectLatest
+                    Timber.tag(TAG).d("SponsorBlock: ${segments.size} segment(s) for ${metadata.id}")
+                    val skipper = SponsorBlockSkipper(segments)
+                    // collectLatest cancels this loop (at the delay) when the episode or setting changes.
+                    while (true) {
+                        val current = player
+                        if (current.currentMediaItem?.mediaId == metadata.id) {
+                            val duration = current.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+                            val target = skipper.onTick(current.currentPosition, duration, current.isPlaying)
+                            if (target != null && !isListenTogetherGuest()) {
+                                Timber.tag(TAG).i("SponsorBlock: skipping ${metadata.id} from ${current.currentPosition} to $target")
+                                current.seekTo(target)
+                                Toast.makeText(this@MusicService, R.string.sponsorblock_skipped, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        delay(if (current.isPlaying) 500L else 1_000L)
+                    }
+                }
+    }
+
+    private fun isListenTogetherGuest(): Boolean =
+        ::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom && !listenTogetherManager.isHost
+
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
 
     private val playerInitialized = MutableStateFlow(false)
@@ -756,7 +850,7 @@ class MusicService :
         }
         mediaSession =
             MediaLibrarySession
-                .Builder(this, player, mediaLibrarySessionCallback)
+                .Builder(this, sessionPlayer(player), mediaLibrarySessionCallback)
                 .setSessionActivity(
                     PendingIntent.getActivity(
                         this,
@@ -1044,7 +1138,7 @@ class MusicService :
                 sleepTimer?.player = newPlayer
 
                 try {
-                    mediaSession?.let { (it as MediaSession).player = newPlayer }
+                    mediaSession?.let { (it as MediaSession).player = sessionPlayer(newPlayer) }
                 } catch (e: Exception) {
                     Timber.tag(TAG).e(e, "Failed to swap player in MediaSession")
                 }
@@ -1229,6 +1323,10 @@ class MusicService :
         scope.launch {
             dataStore.data.map { it[AutoplayKey] ?: true }.distinctUntilChanged().collect { cachedAutoplay = it }
         }
+        scope.launch {
+            dataStore.data.map { it[PodcastSeekOnSkipKey] ?: true }.distinctUntilChanged().collect { cachedPodcastSeekOnSkip = it }
+        }
+        observeSponsorBlock()
         scope.launch {
             dataStore.data.map { it[DisableLoadMoreWhenRepeatAllKey] ?: false }.distinctUntilChanged().collect { cachedDisableLoadMoreWhenRepeatAll = it }
         }
@@ -6083,7 +6181,7 @@ class MusicService :
         sleepTimer?.player = player
 
         try {
-            mediaSession?.let { (it as MediaSession).player = player }
+            mediaSession?.let { (it as MediaSession).player = sessionPlayer(player) }
         } catch (e: Exception) {
             timber.log.Timber.e(e, "Failed to swap player in MediaSession")
         }

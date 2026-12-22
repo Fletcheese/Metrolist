@@ -1071,4 +1071,15 @@
     <string name="discover_genre_starting">Starting…</string>
     <string name="discover_genre_hint">Tap to play, hold to open</string>
     <string name="discover_genre_open">Open playlist</string>
+
+    <!-- FletchTunes rows 255 and 256: podcast seeking and SponsorBlock -->
+    <string name="podcast_seek_back">Back 15 seconds</string>
+    <string name="podcast_seek_forward">Forward 30 seconds</string>
+    <string name="podcast_seek_back_label">15s</string>
+    <string name="podcast_seek_forward_label">30s</string>
+    <string name="podcast_seek_on_skip">Podcast seek on skip</string>
+    <string name="podcast_seek_on_skip_desc">In podcast episodes, Previous and Next on a headset, car, notification or lock screen go back 15 s and forward 30 s. Press three times quickly to change episode</string>
+    <string name="sponsorblock">SponsorBlock for podcasts</string>
+    <string name="sponsorblock_desc">Skip sponsor, self-promotion and subscribe-reminder segments in podcast episodes, using crowd-sourced data from sponsor.ajay.app</string>
+    <string name="sponsorblock_skipped">Skipped sponsor segment</string>
 </resources>

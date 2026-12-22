@@ -1,6 +1,6 @@
 # FletchTunes: what this fork changes
 
-FletchTunes is Fletch's personal fork of [Metrolist](https://github.com/MetrolistGroup/Metrolist), the YouTube Music client for Android. It is built for one person's daily listening and is not published as an app. Everything below is on `main`; upstream Metrolist is merged in from time to time. Last updated 7 November 2026.
+FletchTunes is Fletch's personal fork of [Metrolist](https://github.com/MetrolistGroup/Metrolist), the YouTube Music client for Android. It is built for one person's daily listening and is not published as an app. Everything below is on `main`; upstream Metrolist is merged in from time to time. Last updated 22 December 2026.
 
 ## Where it stands
 
@@ -18,7 +18,7 @@ A debug build is in daily use on Fletch's phone. Queues, the scaled-down app, of
 
 **Android Auto.** Voice requests from the phone ("play my driving playlist", "shuffle artist X") now reach the app, connecting to the car resumes the last queue, and the car's browse screen has Queues and Discover Mix. The car's buttons lead with shuffle, like and radio.
 
-**Podcasts.** Episodes from RSS-imported podcasts, which always failed to play, now play from the publisher's own audio file. Listening progress is reported back to YouTube, so an episode shows how far you got. Library's pills lead with Playlists, Albums and Podcasts, and the Podcasts pill opens with "Continue listening", the last three episodes started but not finished, which resume where you left off.
+**Podcasts.** Episodes from RSS-imported podcasts, which always failed to play, now play from the publisher's own audio file. Listening progress is reported back to YouTube, so an episode shows how far you got. Library's pills lead with Playlists, Albums and Podcasts, and the Podcasts pill opens with "Continue listening", the last three episodes started but not finished, which resume where you left off. The player shows back-15 s and forward-30 s buttons on an episode, and Previous and Next on a headset, the car or the notification seek within an episode the same way (three quick presses change episode; a "Podcast seek on skip" switch turns this off). SponsorBlock, as in upstream Metrolist 14, skips crowd-flagged sponsor, self-promotion and subscribe-reminder segments in episodes; it has its own switch. Both are under Settings > Player and audio > Podcasts.
 
 **Battery.** Screen-off playback does less work: the player wakes less often, volume normalisation is cheaper, the lock screen isn't sent a position update every 3 seconds, and screens stop polling while they're hidden. A crash on every reboot before the phone was first unlocked is fixed.
 

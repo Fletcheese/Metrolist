@@ -161,6 +161,10 @@ val SimilarContent = booleanPreferencesKey("similarContent")
 val AutoSkipNextOnErrorKey = booleanPreferencesKey("autoSkipNextOnError")
 val AutoplayKey = booleanPreferencesKey("autoplay")
 val StopMusicOnTaskClearKey = booleanPreferencesKey("stopMusicOnTaskClear")
+
+// FletchTunes rows 255 and 256: podcast seeking and SponsorBlock. Both default to on.
+val PodcastSeekOnSkipKey = booleanPreferencesKey("podcastSeekOnSkip")
+val SponsorBlockEnabledKey = booleanPreferencesKey("sponsorBlockEnabled")
 val ShufflePlaylistFirstKey = booleanPreferencesKey("shufflePlaylistFirst")
 val PreventDuplicateTracksInQueueKey = booleanPreferencesKey("preventDuplicateTracksInQueue")
 val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")

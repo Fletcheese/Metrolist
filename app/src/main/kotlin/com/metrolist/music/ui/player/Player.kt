@@ -167,6 +167,7 @@ import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.toggleRepeatMode
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.PodcastSeek
 import com.metrolist.music.ui.component.BottomSheet
 import com.metrolist.music.ui.component.BottomSheetState
 import com.metrolist.music.ui.component.LocalBottomSheetPageState
@@ -1537,6 +1538,62 @@ fun BottomSheetPlayer(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            // FletchTunes (row 255): back 15 s and forward 30 s on podcast episodes, for skipping
+            // ads more finely than the slider allows.
+            if (mediaMetadata.isEpisode && !isListenTogetherGuest) {
+                val seekEpisode: (Boolean) -> Unit = { forward ->
+                    val target = PodcastSeek.target(effectivePosition, duration, forward)
+                    if (isCasting) {
+                        castHandler?.seekTo(target)
+                        lastManualSeekTime = System.currentTimeMillis()
+                    } else {
+                        playerConnection.player.seekTo(target)
+                    }
+                    position = target
+                }
+                Row(
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PlayerHorizontalPadding),
+                ) {
+                    TextButton(
+                        onClick = { seekEpisode(false) },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.replay),
+                            contentDescription = stringResource(R.string.podcast_seek_back),
+                            tint = TextBackgroundColor,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.podcast_seek_back_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextBackgroundColor,
+                        )
+                    }
+                    TextButton(
+                        onClick = { seekEpisode(true) },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.podcast_seek_forward_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextBackgroundColor,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            painter = painterResource(R.drawable.fast_forward),
+                            contentDescription = stringResource(R.string.podcast_seek_forward),
+                            tint = TextBackgroundColor,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(24.dp))
