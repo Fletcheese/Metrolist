@@ -1,4 +1,4 @@
-package com.metrolist.innertube.models
+package com.metrolist.music.utils
 
 import com.metrolist.innertube.models.response.PlayerResponse
 import kotlinx.serialization.json.Json
@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+// Lives in the app module because FletchTunes CI runs only testFossDebugUnitTest, not the innertube tests.
 class PlayerResponsePublishDateTest {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
