@@ -115,8 +115,100 @@ class SponsorBlockTest {
         // The seek has not landed yet: do not seek again.
         assertNull(skipper.onTick(11_500, 60_000, playing = true))
         assertNull(skipper.onTick(20_000, 60_000, playing = true))
-        // Dragged back into the segment: skip again.
-        assertEquals(20_000L, skipper.onTick(12_000, 60_000, playing = true))
+        // Dragged back into the segment after the skip: a rewind, so it plays.
+        assertNull(skipper.onTick(12_000, 60_000, playing = true))
+    }
+
+    private fun skipper() = SponsorBlockSkipper(listOf(SponsorBlockSegment(100_000, 160_000)))
+
+    @Test
+    fun aForwardSeekIntoTheMiddleOfASegmentSkips() {
+        val skipper = skipper()
+        assertNull(skipper.onTick(90_000, 600_000, playing = true))
+        // +30 s lands mid-segment.
+        assertEquals(160_000L, skipper.onTick(120_000, 600_000, playing = true))
+    }
+
+    @Test
+    fun anEpisodeStartingOrResumingMidSegmentSkips() {
+        // The first tick of an episode is already inside the segment.
+        assertEquals(160_000L, skipper().onTick(130_000, 600_000, playing = true))
+        // Resumed after a pause inside the segment.
+        val paused = skipper()
+        assertNull(paused.onTick(130_000, 600_000, playing = false))
+        assertNull(paused.onTick(130_000, 600_000, playing = false))
+        assertEquals(160_000L, paused.onTick(130_000, 600_000, playing = true))
+    }
+
+    @Test
+    fun normalPlaybackIntoASegmentSkips() {
+        val skipper = skipper()
+        assertNull(skipper.onTick(99_200, 600_000, playing = true))
+        assertNull(skipper.onTick(99_700, 600_000, playing = true))
+        assertEquals(160_000L, skipper.onTick(100_200, 600_000, playing = true))
+    }
+
+    @Test
+    fun aRewindIntoASegmentPlaysItUntilPlaybackLeavesIt() {
+        val skipper = skipper()
+        assertNull(skipper.onTick(170_000, 600_000, playing = true))
+        // -15 s back into the segment's tail.
+        assertNull(skipper.onTick(155_000, 600_000, playing = true))
+        assertNull(skipper.onTick(155_500, 600_000, playing = true))
+        assertNull(skipper.onTick(159_900, 600_000, playing = true))
+        // Played out of it; a later normal entry skips again.
+        assertNull(skipper.onTick(160_400, 600_000, playing = true))
+        assertNull(skipper.onTick(90_000, 600_000, playing = true))
+        assertNull(skipper.onTick(99_800, 600_000, playing = true))
+        assertEquals(160_000L, skipper.onTick(100_300, 600_000, playing = true))
+    }
+
+    @Test
+    fun aRewindAfterTheSkippersOwnSeekDoesNotSkipAgain() {
+        val skipper = skipper()
+        assertEquals(160_000L, skipper.onTick(100_200, 600_000, playing = true))
+        // The skipper's own forward seek landed: not a rewind, nothing to do.
+        assertNull(skipper.onTick(160_000, 600_000, playing = true))
+        assertNull(skipper.onTick(160_500, 600_000, playing = true))
+        // Headset Previous (-15 s) lands back in the segment.
+        assertNull(skipper.onTick(145_500, 600_000, playing = true))
+        assertNull(skipper.onTick(146_000, 600_000, playing = true))
+    }
+
+    @Test
+    fun aRewindWhilePausedStillCountsWhenPlayResumes() {
+        val skipper = skipper()
+        assertNull(skipper.onTick(175_000, 600_000, playing = false))
+        // Slider dragged back into the segment while paused.
+        assertNull(skipper.onTick(120_000, 600_000, playing = false))
+        assertNull(skipper.onTick(120_000, 600_000, playing = true))
+        assertNull(skipper.onTick(120_500, 600_000, playing = true))
+    }
+
+    @Test
+    fun aForwardSeekAfterARewindIntoTheSameSegmentSkips() {
+        val skipper = skipper()
+        assertNull(skipper.onTick(165_000, 600_000, playing = true))
+        // Rewound into it.
+        assertNull(skipper.onTick(105_000, 600_000, playing = true))
+        // +30 s, still inside the segment: the listener is seeking ahead, so skip.
+        assertEquals(160_000L, skipper.onTick(135_000, 600_000, playing = true))
+    }
+
+    @Test
+    fun aRewindPastASegmentThenPlayingIntoItSkips() {
+        val skipper = skipper()
+        assertNull(skipper.onTick(165_000, 600_000, playing = true))
+        // Rewound to before the segment: not inside it, so nothing is held back.
+        assertNull(skipper.onTick(95_000, 600_000, playing = true))
+        assertEquals(160_000L, skipper.onTick(100_100, 600_000, playing = true))
+    }
+
+    @Test
+    fun smallBackwardJitterIsNotARewind() {
+        val skipper = skipper()
+        assertNull(skipper.onTick(120_000, 600_000, playing = false))
+        assertEquals(160_000L, skipper.onTick(119_600, 600_000, playing = true))
     }
 
     @Test
