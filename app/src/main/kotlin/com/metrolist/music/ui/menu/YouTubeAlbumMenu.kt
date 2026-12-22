@@ -67,7 +67,6 @@ import com.metrolist.music.constants.ListItemHeight
 import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.YouTubeAlbumRadio
 import com.metrolist.music.ui.component.ListDialog
@@ -78,9 +77,13 @@ import com.metrolist.music.ui.component.NewActionGrid
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.utils.ArtistNameAliases
+import com.metrolist.music.utils.AlbumQueueSongs
+import com.metrolist.music.utils.queueAlbum
 import com.metrolist.music.utils.reportException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("MutableCollectionMutableState")
@@ -101,19 +104,23 @@ fun YouTubeAlbumMenu(
     val artistNameAliases = LocalArtistNameAliases.current
     val coroutineScope = rememberCoroutineScope()
 
+    // FletchTunes (row 235): fetch the album when the database has no row for it or only a stub
+    // (songCount 0, no songs mapped), which most album rows are. Fetching only on a missing row
+    // left the menu's song-based actions with nothing to work on. Once per menu, so a failed or
+    // empty fetch cannot loop.
     LaunchedEffect(Unit) {
-        database.album(albumItem.id).collect { album ->
-            if (album == null) {
-                YouTube
-                    .album(albumItem.id)
-                    .onSuccess { albumPage ->
-                        database.transaction {
-                            insert(albumPage)
-                        }
-                    }.onFailure {
-                        reportException(it)
+        val existing = withContext(Dispatchers.IO) { database.albumWithSongs(albumItem.id).first() }
+        if (AlbumQueueSongs.needsFetch(existing?.album?.songCount, existing?.songs?.size ?: 0, existing?.album?.isLocal == true)) {
+            YouTube
+                .album(albumItem.id)
+                .onSuccess { albumPage ->
+                    database.transaction {
+                        val row = existing?.album
+                        if (row == null) insert(albumPage) else update(row, albumPage, existing?.artists)
                     }
-            }
+                }.onFailure {
+                    reportException(it)
+                }
         }
     }
 
@@ -288,10 +295,10 @@ fun YouTubeAlbumMenu(
                                 text = stringResource(R.string.play),
                                 onClick = {
                                     onDismiss()
-                                    album?.songs?.let { songs ->
-                                        if (songs.isNotEmpty()) {
-                                            playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
-                                        }
+                                    // FletchTunes (row 235): the radio loads the album by its
+                                    // playlist id, so a stub row's missing songs don't matter.
+                                    if (albumItem.playlistId.isNotBlank()) {
+                                        playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
                                     }
                                 },
                             )
@@ -307,10 +314,8 @@ fun YouTubeAlbumMenu(
                                 text = stringResource(R.string.shuffle),
                                 onClick = {
                                     onDismiss()
-                                    album?.songs?.let { songs ->
-                                        if (songs.isNotEmpty()) {
-                                            playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId), newBoardQueue = true, shuffle = true)
-                                        }
+                                    if (albumItem.playlistId.isNotBlank()) {
+                                        playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId), newBoardQueue = true, shuffle = true)
                                     }
                                 },
                             )
@@ -358,10 +363,9 @@ fun YouTubeAlbumMenu(
                                     )
                                 },
                                 onClick = {
-                                    album
-                                        ?.songs
-                                        ?.map { it.toMediaItem() }
-                                        ?.let(playerConnection::playNext)
+                                    // FletchTunes (row 235): loads the songs first when the
+                                    // database holds only a stub, in a scope that outlives the menu.
+                                    queueAlbum(context, playerConnection, database, albumItem.id, playerConnection::playNext)
                                     onDismiss()
                                 },
                             )
@@ -379,10 +383,7 @@ fun YouTubeAlbumMenu(
                                     )
                                 },
                                 onClick = {
-                                    album
-                                        ?.songs
-                                        ?.map { it.toMediaItem() }
-                                        ?.let(playerConnection::addToQueue)
+                                    queueAlbum(context, playerConnection, database, albumItem.id, playerConnection::addToQueue)
                                     onDismiss()
                                 },
                             )

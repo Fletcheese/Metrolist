@@ -90,6 +90,7 @@ import com.metrolist.music.ui.menu.ExportDialog
 import com.metrolist.music.utils.PlaylistExporter
 import com.metrolist.music.utils.getExportFileUri
 import com.metrolist.music.utils.saveToPublicDocuments
+import com.metrolist.music.utils.queueAlbum
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -394,7 +395,8 @@ fun AlbumMenu(
                                 },
                                 onClick = {
                                     onDismiss()
-                                    playerConnection.playNext(songs.map { it.toMediaItem() })
+                                    // FletchTunes (row 235): loads the songs first when the album row is a stub.
+                                    queueAlbum(context, playerConnection, database, album.id, playerConnection::playNext)
                                 },
                             )
                         } else {
@@ -412,7 +414,7 @@ fun AlbumMenu(
                                 },
                                 onClick = {
                                     onDismiss()
-                                    playerConnection.addToQueue(songs.map { it.toMediaItem() })
+                                    queueAlbum(context, playerConnection, database, album.id, playerConnection::addToQueue)
                                 },
                             )
                         } else {

@@ -1060,6 +1060,8 @@
     <string name="restored_original_order">Queue back in its original order</string>
     <string name="already_original_order">This queue is already in its original order</string>
     <string name="restore_original_order_failed">Couldn\'t restore the original order</string>
+    <!-- FletchTunes (row 235): Play next / Add to queue on an album whose songs could not be loaded -->
+    <string name="album_queue_failed">Couldn\'t load this album\'s songs</string>
     <string name="continue_listening">Continue listening</string>
     <string name="discover_group">Discover</string>
     <string name="discover_group_count">%d genre and mood playlists</string>
