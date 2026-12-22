@@ -185,6 +185,92 @@ class AdFreeSourceTest {
         assertEquals("adfree:p7ULgTuN0yo", swap.cacheKey)
     }
 
+    // ---- Second pass (row 258, 2026-12-22): Hardcore History and Science Vs ----
+
+    private val hardcoreAlbum = MediaMetadata.Album("MPSPPLUnh6n4ekMK-mq_-vFeuR3LaCdGA52OXZ", "Dan Carlin's Hardcore History")
+    private val scienceVsAlbum = MediaMetadata.Album("MPSPPLvWz7pvh4Qq_jCIbzEk0eNPOhWNLBMntX", "Science Vs")
+
+    @Test
+    fun recognisesHardcoreHistoryAndScienceVsEpisodes() {
+        assertEquals(AdFreeShows.HARDCORE_HISTORY, AdFreeShows.forEpisode(episode("a", "Show 74 - Mania for Subjugation IV", hardcoreAlbum)))
+        // A row with no album is still recognised by its feed title.
+        assertEquals(AdFreeShows.HARDCORE_HISTORY, AdFreeShows.forEpisode(episode("b", "Show 68 - BLITZ Human Resources")))
+        // From the 6T's song table: Science Vs rows carry the podcast as album, Spotify Studios as artist.
+        assertEquals(
+            AdFreeShows.SCIENCE_VS,
+            AdFreeShows.forEpisode(
+                episode("_0ccmPqVHto", "Peptides: The Ultimate Body Hack?", scienceVsAlbum, listOf(MediaMetadata.Artist("LAAldNdvDA", "Spotify Studios"))),
+            ),
+        )
+        assertEquals(AdFreeShows.HARDCORE_HISTORY, AdFreeShows.forPodcast("MPSPPLUnh6n4ekMK-mq_-vFeuR3LaCdGA52OXZ"))
+        assertEquals(AdFreeShows.SCIENCE_VS, AdFreeShows.forPodcast("MPSPother", "Science Vs"))
+        // Checked and not configured: no channel uploads, or none that match.
+        for (title in listOf("Criminal", "This is Love", "Reply All", "Song Exploder", "The Anthropocene Reviewed", "Mystery Show")) {
+            assertNull(title, AdFreeShows.forPodcast("MPSPother", title))
+        }
+    }
+
+    // Dan Carlin's channel on 2026-12-22, in the forms it has titled the shows over the years.
+    private val dancarlinUploads =
+        listOf(
+            ChannelVideo("k4LYrQq3NKA", "EP34 Atomic Accountability", channelId = "UC3RcjbuyF5M1U4R62zjE3hg"),
+            ChannelVideo("Gu4syP_IzQs", "Show 74 - Mania for Subjugation IV", channelId = "UC3RcjbuyF5M1U4R62zjE3hg"),
+            ChannelVideo("clX0sY-gfvk", "Dan Carlin's Hardcore History 72 Mania for Subjugation II", channelId = "UC3RcjbuyF5M1U4R62zjE3hg"),
+            ChannelVideo("f76v9vkoiNU", "Hardcore History Ep68 – (BLITZ) Human Resources", channelId = "UC3RcjbuyF5M1U4R62zjE3hg"),
+            ChannelVideo("t7OBqReblJs", "Dan Carlin’s Hardcore History 67 - Supernova in the East 6", channelId = "UC3RcjbuyF5M1U4R62zjE3hg"),
+            ChannelVideo("2wenF0vPOsY", "Dan Carlin's Hardcore History Episode 64   Supernova in the East 3", channelId = "UC3RcjbuyF5M1U4R62zjE3hg"),
+        )
+
+    @Test
+    fun picksHardcoreHistoryUploadsByShowNumber() {
+        val show = AdFreeShows.HARDCORE_HISTORY
+        assertEquals("Gu4syP_IzQs", AdFreeMatching.pick(show, "Show 74 - Mania for Subjugation IV", dancarlinUploads)?.videoId)
+        assertEquals("clX0sY-gfvk", AdFreeMatching.pick(show, "Show 72 - Mania for Subjugation II", dancarlinUploads)?.videoId)
+        assertEquals("f76v9vkoiNU", AdFreeMatching.pick(show, "Show 68 - BLITZ Human Resources", dancarlinUploads)?.videoId)
+        assertEquals("t7OBqReblJs", AdFreeMatching.pick(show, "Show 67 - Supernova in the East VI", dancarlinUploads)?.videoId)
+        assertEquals("2wenF0vPOsY", AdFreeMatching.pick(show, "Show 64 - Supernova in the East III", dancarlinUploads)?.videoId)
+        // An Addendum upload never stands in for a show, and a show with no upload plays the feed.
+        assertNull(AdFreeMatching.pick(show, "Show 34 - Something", dancarlinUploads))
+        assertNull(AdFreeMatching.pick(show, "Show 62 - Supernova in the East I", dancarlinUploads))
+        assertNull(show.uploadNumber("EP34 Atomic Accountability"))
+        assertEquals("Hardcore History 72", show.searchQuery("Show 72 - Mania for Subjugation II"))
+        // Lengths measured on shows 62 to 74: within the sanity range, including the longer 69.
+        for (diff in listOf(-2L, 0L, 1L, 7L, 77L, 209L)) assertEquals(true, diff in show.ytMinusFeedSeconds)
+    }
+
+    @Test
+    fun lexNumberMatchingIsUnchanged() {
+        val show = AdFreeShows.LEX_FRIDMAN
+        assertEquals("Lex Fridman Podcast #507", show.searchQuery("#507 – Anthropic, Claude"))
+        assertEquals(507, show.feedNumber("#507 – Anthropic, Claude"))
+        assertEquals(507, show.uploadNumber("Future of AI | Lex Fridman Podcast #507"))
+        // A clip with a number but not the show's name is not an episode upload.
+        assertNull(show.uploadNumber("Clip from #507"))
+        assertNull(show.feedNumber("Show 74 - Mania for Subjugation IV"))
+    }
+
+    @Test
+    fun picksScienceVsByExactTitleOnly() {
+        val ch = "UCrI5P30o8eLX6W3laJCpk3A"
+        val uploads =
+            listOf(
+                ChannelVideo("ZcCDAkZ3j_M", "What REALLY Makes Your Muscles Grow", channelId = ch),
+                ChannelVideo("73bhVeUW93c", "Have Aliens Reached Earth Already?", channelId = ch),
+                ChannelVideo("MTjnhcbu3N4", "Why Aliens (Probably) Exist", channelId = ch),
+                ChannelVideo("-70agDZHuDk", "El Niño: Is It Really the Biggest, Baddest Ever??", channelId = ch),
+                ChannelVideo("8TNhdPrVilM", "Is the ‘War on Science’ Over?", channelId = ch),
+            )
+        val show = AdFreeShows.SCIENCE_VS
+        assertEquals("-70agDZHuDk", AdFreeMatching.pick(show, "El Niño: Is It Really the Biggest, Baddest Ever??", uploads)?.videoId)
+        assertEquals("8TNhdPrVilM", AdFreeMatching.pick(show, "Is the &#8216;War on Science&#8217; Over?", uploads)?.videoId)
+        // Retitled or shortened uploads are not guessed at: those episodes play the feed.
+        assertNull(AdFreeMatching.pick(show, "Strength Training: Should We All Be Lifting Heavy?", uploads))
+        assertNull(AdFreeMatching.pick(show, "Why Aliens (Probably) Exist, with Dr. Hakeem Oluseyi", uploads))
+        // Every exact match was 149 to 150 s shorter than the feed; a Short of the same name is not.
+        assertEquals(true, -150L in show.ytMinusFeedSeconds)
+        assertEquals(false, (166L - 2265L) in show.ytMinusFeedSeconds)
+    }
+
     @Test
     fun parsesDurations() {
         assertEquals(9626L, AdFreeMatching.parseDuration("2:40:26"))

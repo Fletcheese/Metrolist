@@ -30,6 +30,12 @@ enum class AdFreeMatch {
  * whose rows carry neither. [ytMinusFeedSeconds] is the sanity range for (upload length − feed length)
  * when the feed length is known. [translatePositions] is true only where the offset between the two
  * timelines is proven (Lex); elsewhere positions are the upload's own timeline.
+ *
+ * For [AdFreeMatch.EPISODE_NUMBER] shows, [feedNumberPattern] and [uploadNumberPattern] take the number
+ * (group 1) from the feed and upload titles (the last match wins on an upload), an upload must also
+ * contain [uploadMarker] when it is set, and [numberQueryPrefix] plus the number is the search.
+ * [idAndTitleRequired] recognises an episode only when both its id and its title say so (Lex, whose
+ * channel uploads list under the same artist); otherwise either is enough.
  */
 data class AdFreeShow(
     val key: String,
@@ -42,11 +48,27 @@ data class AdFreeShow(
     val translatePositions: Boolean,
     val rssUrl: String?,
     val ytMinusFeedSeconds: LongRange,
+    val feedNumberPattern: Regex = AdFreeMatching.HASH_FEED_NUMBER,
+    val uploadNumberPattern: Regex = AdFreeMatching.HASH_UPLOAD_NUMBER,
+    val uploadMarker: String? = name,
+    val numberQueryPrefix: String = "$name #",
+    val idAndTitleRequired: Boolean = match == AdFreeMatch.EPISODE_NUMBER,
 ) {
+    /** The episode number in a feed title, or null. */
+    fun feedNumber(feedTitle: String): Int? =
+        feedNumberPattern.find(AdFreeMatching.decodeEntities(feedTitle))?.groupValues?.get(1)?.toIntOrNull()
+
+    /** The episode number in one of the channel's upload titles, or null when it is not an episode. */
+    fun uploadNumber(uploadTitle: String): Int? {
+        val title = AdFreeMatching.decodeEntities(uploadTitle)
+        if (uploadMarker != null && !title.contains(uploadMarker, ignoreCase = true)) return null
+        return uploadNumberPattern.findAll(title).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+    }
+
     /** What to search YouTube Music for when the channel feed's 15 latest uploads do not have it. */
     fun searchQuery(feedTitle: String): String? =
         when (match) {
-            AdFreeMatch.EPISODE_NUMBER -> AdFreeMatching.feedEpisodeNumber(feedTitle)?.let { "$name #$it" }
+            AdFreeMatch.EPISODE_NUMBER -> feedNumber(feedTitle)?.let { "$numberQueryPrefix$it" }
             AdFreeMatch.TITLE -> feedTitle
         }
 }
@@ -99,7 +121,54 @@ object AdFreeShows {
             ytMinusFeedSeconds = -600L..30L,
         )
 
-    val all: List<AdFreeShow> = listOf(LEX_FRIDMAN, INTENTIONALLY_BLANK, NINETY_NINE_PERCENT_INVISIBLE)
+    // Row 258, second pass (2026-12-22): the other subscriptions were checked against their channels.
+    // Evidence: fletcheese-dev/apps/fletchtunes/adfree-source/2026-12-22-more/.
+
+    val HARDCORE_HISTORY =
+        AdFreeShow(
+            key = "hardcore_history",
+            name = "Dan Carlin's Hardcore History",
+            podcastIds = setOf("MPSPPLUnh6n4ekMK-mq_-vFeuR3LaCdGA52OXZ"),
+            artistIds = emptySet(),
+            // Feed titles: "Show 74 - Mania for Subjugation IV".
+            feedTitlePattern = Regex("^\\s*Show\\s+\\d{1,3}\\s*[-–—:]"),
+            channelId = "UC3RcjbuyF5M1U4R62zjE3hg",
+            match = AdFreeMatch.EPISODE_NUMBER,
+            translatePositions = false,
+            rssUrl = null,
+            // The same edit: shows 62 to 74 are within 2 s of the feed, except 68 (+7 s), 70 (+77 s)
+            // and 69 (+209 s), which are longer.
+            ytMinusFeedSeconds = -30L..300L,
+            feedNumberPattern = Regex("^\\s*Show\\s+(\\d{1,3})\\b", RegexOption.IGNORE_CASE),
+            // The channel titles them "Show 74 - …", "Dan Carlin's Hardcore History 72 …",
+            // "… Hardcore History Episode 64 …" or "Hardcore History Ep68 – …". Its Addendum uploads
+            // ("EP34 Atomic Accountability") have none of these and never match.
+            uploadNumberPattern =
+                Regex("(?:^\\s*Show\\s+|Hardcore History\\s*(?:Episode|Ep\\.?)?\\s*)(\\d{1,3})\\b", RegexOption.IGNORE_CASE),
+            uploadMarker = null,
+            numberQueryPrefix = "Hardcore History ",
+            idAndTitleRequired = false,
+        )
+
+    val SCIENCE_VS =
+        AdFreeShow(
+            key = "science_vs",
+            name = "Science Vs",
+            podcastIds = setOf("MPSPPLvWz7pvh4Qq_jCIbzEk0eNPOhWNLBMntX"),
+            artistIds = emptySet(),
+            feedTitlePattern = null,
+            channelId = "UCrI5P30o8eLX6W3laJCpk3A",
+            match = AdFreeMatch.TITLE,
+            translatePositions = false,
+            rssUrl = null,
+            // The upload is 149 to 150 s shorter than the feed's itunes:duration on every exact match,
+            // and the served feed adds about 250 s of inserted ads on top. Some uploads are retitled
+            // ("What REALLY Makes Your Muscles Grow"); those episodes play the feed.
+            ytMinusFeedSeconds = -400L..30L,
+        )
+
+    val all: List<AdFreeShow> =
+        listOf(LEX_FRIDMAN, INTENTIONALLY_BLANK, NINETY_NINE_PERCENT_INVISIBLE, HARDCORE_HISTORY, SCIENCE_VS)
 
     fun byKey(key: String?): AdFreeShow? = all.firstOrNull { it.key == key }
 
@@ -119,11 +188,8 @@ object AdFreeShows {
                 metadata.album?.id?.let { it in show.podcastIds } == true ||
                     metadata.artists.any { artist -> artist.id?.let { it in show.artistIds } == true }
             val byTitle = show.feedTitlePattern?.containsMatchIn(metadata.title) == true
-            when (show.match) {
-                // Lex: the id says which show, the title says it is the feed edition.
-                AdFreeMatch.EPISODE_NUMBER -> byId && byTitle
-                AdFreeMatch.TITLE -> byId || byTitle
-            }
+            // Lex: the id says which show, the title says it is the feed edition.
+            if (show.idAndTitleRequired) byId && byTitle else byId || byTitle
         }
     }
 }
@@ -149,16 +215,19 @@ data class Chapter(
 )
 
 object AdFreeMatching {
-    private val leadingEpisodeNumber = Regex("^\\s*#(\\d{1,5})\\b")
-    private val anyEpisodeNumber = Regex("#(\\d{1,5})\\b")
+    /** Lex feed titles: "#507 – Anthropic, …". */
+    val HASH_FEED_NUMBER = Regex("^\\s*#(\\d{1,5})\\b")
+
+    /** Lex channel titles: "Future of AI … | Lex Fridman Podcast #507". */
+    val HASH_UPLOAD_NUMBER = Regex("#(\\d{1,5})\\b")
 
     /** Lex feed titles: "#507 – Anthropic, …". */
     fun feedEpisodeNumber(title: String): Int? =
-        leadingEpisodeNumber.find(decodeEntities(title))?.groupValues?.get(1)?.toIntOrNull()
+        HASH_FEED_NUMBER.find(decodeEntities(title))?.groupValues?.get(1)?.toIntOrNull()
 
     /** Channel titles: "Future of AI … | Lex Fridman Podcast #507" (the last number wins). */
     fun uploadEpisodeNumber(title: String): Int? =
-        anyEpisodeNumber.findAll(decodeEntities(title)).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        HASH_UPLOAD_NUMBER.findAll(decodeEntities(title)).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
 
     /** Lowercase letters and digits only, words single-spaced; entities, quotes and dashes ignored. */
     fun normalizeTitle(title: String): String =
@@ -181,8 +250,8 @@ object AdFreeMatching {
         val own = candidates.filter { it.channelId == null || it.channelId == show.channelId }
         return when (show.match) {
             AdFreeMatch.EPISODE_NUMBER -> {
-                val number = feedEpisodeNumber(feedTitle) ?: return null
-                own.firstOrNull { uploadEpisodeNumber(it.title) == number && it.title.contains(show.name, ignoreCase = true) }
+                val number = show.feedNumber(feedTitle) ?: return null
+                own.firstOrNull { show.uploadNumber(it.title) == number }
             }
 
             AdFreeMatch.TITLE -> {

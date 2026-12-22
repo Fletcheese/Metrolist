@@ -208,6 +208,7 @@ class AdFreeSourceResolver(
         var upload = AdFreeMatching.pick(show, feedTitle, fromFeed)
         if (upload == null) {
             val query = show.searchQuery(feedTitle) ?: return Lookup.Miss("no episode number in '$feedTitle'")
+            Timber.tag(TAG).d("ad-free: ${show.name} upload not in the channel feed; searching '$query'")
             val found =
                 YouTube
                     .search(query, YouTube.SearchFilter.FILTER_VIDEO)
@@ -309,8 +310,8 @@ class AdFreeSourceResolver(
             }
         return when (show.match) {
             AdFreeMatch.EPISODE_NUMBER -> {
-                val number = AdFreeMatching.feedEpisodeNumber(feedTitle) ?: return null
-                items.firstOrNull { AdFreeMatching.feedEpisodeNumber(it.title) == number }
+                val number = show.feedNumber(feedTitle) ?: return null
+                items.firstOrNull { show.feedNumber(it.title) == number }
             }
 
             AdFreeMatch.TITLE -> items.firstOrNull { AdFreeMatching.normalizeTitle(it.title) == AdFreeMatching.normalizeTitle(feedTitle) }
