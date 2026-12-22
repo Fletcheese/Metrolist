@@ -17,6 +17,12 @@ import org.junit.Test
 class SponsorBlockTest {
     private val healthyGamer = "919XuYNqyjw"
 
+    private fun seg(
+        startMs: Long,
+        endMs: Long,
+        vararg categories: SponsorBlockCategory,
+    ) = SponsorBlockSegment(startMs, endMs, categories.toSet().ifEmpty { setOf(SponsorBlockCategory.SPONSOR) })
+
     private fun episode(
         id: String = healthyGamer,
         isEpisode: Boolean = true,
@@ -31,11 +37,11 @@ class SponsorBlockTest {
 
     @Test
     fun parsesOnlyTheRequestedVideo() {
-        assertEquals(listOf(SponsorBlockSegment(980_350, 1_010_250)), parseSponsorBlockSegments(liveBody, healthyGamer))
+        assertEquals(listOf(seg(980_350, 1_010_250, SponsorBlockCategory.SELFPROMO)), parseSponsorBlockSegments(liveBody, healthyGamer))
     }
 
     @Test
-    fun keepsOnlySkipSegmentsInTheThreeCategories() {
+    fun keepsOnlySkipSegmentsInTheDefaultCategories() {
         val body =
             """[{"videoID":"v","segments":[
                 {"category":"sponsor","actionType":"skip","segment":[10,20]},
@@ -47,7 +53,12 @@ class SponsorBlockTest {
                 {"category":"sponsor","actionType":"poi","segment":[85,85]}
             ]}]"""
         assertEquals(
-            listOf(SponsorBlockSegment(10_000, 20_000), SponsorBlockSegment(30_000, 40_000), SponsorBlockSegment(50_000, 60_000)),
+            listOf(
+                seg(0, 5_000, SponsorBlockCategory.INTRO),
+                seg(10_000, 20_000),
+                seg(30_000, 40_000, SponsorBlockCategory.SELFPROMO),
+                seg(50_000, 60_000, SponsorBlockCategory.INTERACTION),
+            ),
             parseSponsorBlockSegments(body, "v"),
         )
     }
@@ -62,7 +73,10 @@ class SponsorBlockTest {
                 {"category":"sponsor","actionType":"skip","segment":[20,25]}
             ]}]"""
         assertEquals(
-            listOf(SponsorBlockSegment(10_000, 25_000), SponsorBlockSegment(100_000, 150_000)),
+            listOf(
+                seg(10_000, 25_000, SponsorBlockCategory.SELFPROMO, SponsorBlockCategory.SPONSOR),
+                seg(100_000, 150_000, SponsorBlockCategory.SPONSOR, SponsorBlockCategory.INTERACTION),
+            ),
             parseSponsorBlockSegments(body, "v"),
         )
     }
@@ -79,7 +93,7 @@ class SponsorBlockTest {
                 "junk",
                 {"category":"sponsor","actionType":"skip","segment":[40,41.5]}
             ]}]"""
-        assertEquals(listOf(SponsorBlockSegment(40_000, 41_500)), parseSponsorBlockSegments(body, "v"))
+        assertEquals(listOf(seg(40_000, 41_500)), parseSponsorBlockSegments(body, "v"))
     }
 
     @Test
@@ -91,7 +105,7 @@ class SponsorBlockTest {
 
     @Test
     fun skipTargetIsTheEndOfTheSegmentThePositionIsIn() {
-        val segments = listOf(SponsorBlockSegment(980_350, 1_010_250), SponsorBlockSegment(2_000_000, 2_030_000))
+        val segments = listOf(seg(980_350, 1_010_250), seg(2_000_000, 2_030_000))
         assertNull(segments.skipTarget(980_349, 6_701_981))
         assertEquals(1_010_250L, segments.skipTarget(980_350, 6_701_981))
         assertEquals(1_010_250L, segments.skipTarget(1_000_000, 6_701_981))
@@ -101,14 +115,14 @@ class SponsorBlockTest {
 
     @Test
     fun aSegmentPastTheDurationIsIgnored() {
-        val segments = listOf(SponsorBlockSegment(50_000, 120_000))
+        val segments = listOf(seg(50_000, 120_000))
         assertNull(segments.skipTarget(60_000, 100_000))
         assertEquals(120_000L, segments.skipTarget(60_000, 120_000))
     }
 
     @Test
     fun theSkipperSeeksOncePerEntryAndOnlyWhilePlaying() {
-        val skipper = SponsorBlockSkipper(listOf(SponsorBlockSegment(10_000, 20_000)))
+        val skipper = SponsorBlockSkipper(listOf(seg(10_000, 20_000)))
         assertNull(skipper.onTick(5_000, 60_000, playing = true))
         assertNull(skipper.onTick(11_000, 60_000, playing = false))
         assertEquals(20_000L, skipper.onTick(11_000, 60_000, playing = true))
@@ -119,7 +133,7 @@ class SponsorBlockTest {
         assertNull(skipper.onTick(12_000, 60_000, playing = true))
     }
 
-    private fun skipper() = SponsorBlockSkipper(listOf(SponsorBlockSegment(100_000, 160_000)))
+    private fun skipper() = SponsorBlockSkipper(listOf(seg(100_000, 160_000)))
 
     @Test
     fun aForwardSeekIntoTheMiddleOfASegmentSkips() {
@@ -238,9 +252,9 @@ class SponsorBlockTest {
                 }
             var now = 0L
             val client = SponsorBlockClient(HttpClient(engine) { expectSuccess = false }, "https://sb.test", nowMs = { now })
-            assertEquals(listOf(SponsorBlockSegment(980_350, 1_010_250)), client.segments(episode(), enabled = true))
+            assertEquals(listOf(seg(980_350, 1_010_250, SponsorBlockCategory.SELFPROMO)), client.segments(episode(), enabled = true))
             assertEquals(
-                "https://sb.test/api/skipSegments/4ea8?category=sponsor&category=selfpromo&category=interaction&actionType=skip",
+                "https://sb.test/api/skipSegments/4ea8?category=intro&category=sponsor&category=selfpromo&category=interaction&actionType=skip",
                 urls.single(),
             )
             // The video id itself never leaves the device.
@@ -289,5 +303,155 @@ class SponsorBlockTest {
             val engine = MockEngine { throw java.io.IOException("offline") }
             val client = SponsorBlockClient(HttpClient(engine) { expectSuccess = false }, "https://sb.test")
             assertTrue(client.segments(episode(), enabled = true).isEmpty())
+        }
+
+    // Row 256, 12-22: intro and per-category settings.
+
+    private val lacy = "D9nT1mSZ7Nw"
+
+    // Trimmed from the live answer for prefix 1e2b on 2026-12-22 (HealthyGamerGG, An Honest Talk with @LacyHimself).
+    private val lacyBody =
+        """[{"videoID":"1e2baaaaaaa","segments":[{"category":"sponsor","actionType":"skip","segment":[1,2]}]},""" +
+            """{"videoID":"$lacy","segments":[{"category":"intro","actionType":"skip","segment":[0,250.833],""" +
+            """"UUID":"u","videoDuration":14649.701,"locked":0,"votes":0,"description":""}]}]"""
+
+    @Test
+    fun theDefaultCategoriesAreIntroSponsorSelfpromoAndInteraction() {
+        assertEquals(
+            setOf(
+                SponsorBlockCategory.INTRO,
+                SponsorBlockCategory.SPONSOR,
+                SponsorBlockCategory.SELFPROMO,
+                SponsorBlockCategory.INTERACTION,
+            ),
+            SponsorBlockCategory.enabled { null },
+        )
+        assertFalse(SponsorBlockCategory.OUTRO.defaultOn)
+        assertFalse(SponsorBlockCategory.PREVIEW.defaultOn)
+    }
+
+    @Test
+    fun aStoredSettingOverridesTheCategoryDefault() {
+        val stored = mapOf(SponsorBlockCategory.INTRO to false, SponsorBlockCategory.OUTRO to true)
+        assertEquals(
+            setOf(
+                SponsorBlockCategory.SPONSOR,
+                SponsorBlockCategory.SELFPROMO,
+                SponsorBlockCategory.INTERACTION,
+                SponsorBlockCategory.OUTRO,
+            ),
+            SponsorBlockCategory.enabled { stored[it] },
+        )
+    }
+
+    @Test
+    fun theApiNamesAreSponsorBlocks() {
+        assertEquals(
+            listOf("intro", "sponsor", "selfpromo", "interaction", "outro", "preview"),
+            SponsorBlockCategory.entries.map { it.apiName },
+        )
+        assertEquals(SponsorBlockCategory.INTRO, SponsorBlockCategory.fromApiName("intro"))
+        assertNull(SponsorBlockCategory.fromApiName("music_offtopic"))
+        assertNull(SponsorBlockCategory.fromApiName(null))
+    }
+
+    @Test
+    fun parsesTheLiveIntroSegment() {
+        assertEquals(listOf(seg(0, 250_833, SponsorBlockCategory.INTRO)), parseSponsorBlockSegments(lacyBody, lacy))
+    }
+
+    @Test
+    fun onlyTheChosenCategoriesAreKept() {
+        val body =
+            """[{"videoID":"v","segments":[
+                {"category":"intro","actionType":"skip","segment":[0,5]},
+                {"category":"sponsor","actionType":"skip","segment":[10,20]},
+                {"category":"outro","actionType":"skip","segment":[90,99]},
+                {"category":"preview","actionType":"skip","segment":[5,8]}
+            ]}]"""
+        assertEquals(
+            listOf(seg(5_000, 8_000, SponsorBlockCategory.PREVIEW), seg(90_000, 99_000, SponsorBlockCategory.OUTRO)),
+            parseSponsorBlockSegments(body, "v", setOf(SponsorBlockCategory.OUTRO, SponsorBlockCategory.PREVIEW)),
+        )
+        assertEquals(
+            listOf(seg(10_000, 20_000)),
+            parseSponsorBlockSegments(body, "v", setOf(SponsorBlockCategory.SPONSOR)),
+        )
+    }
+
+    @Test
+    fun anIntroAtTheStartIsSkippedWhenTheEpisodeStarts() {
+        val segments = parseSponsorBlockSegments(lacyBody, lacy)
+        val skipper = SponsorBlockSkipper(segments)
+        // Paused at 0 before playback starts: nothing yet.
+        assertNull(skipper.onTick(0, 14_649_701, playing = false))
+        assertEquals(250_833L, skipper.onTick(0, 14_649_701, playing = true))
+        assertEquals(setOf(SponsorBlockCategory.INTRO), segments.categoriesSkippedTo(250_833))
+    }
+
+    @Test
+    fun aRewindIntoTheIntroPlaysIt() {
+        val skipper = SponsorBlockSkipper(parseSponsorBlockSegments(lacyBody, lacy))
+        assertNull(skipper.onTick(260_000, 14_649_701, playing = true))
+        // -15 s lands at 4:05, inside the intro: the listener wants to hear it.
+        assertNull(skipper.onTick(245_000, 14_649_701, playing = true))
+        assertNull(skipper.onTick(245_500, 14_649_701, playing = true))
+    }
+
+    @Test
+    fun theSkippedCategoriesNameTheSegmentSkippedOver() {
+        val segments =
+            listOf(
+                seg(0, 30_000, SponsorBlockCategory.INTRO),
+                seg(100_000, 160_000, SponsorBlockCategory.SPONSOR, SponsorBlockCategory.SELFPROMO),
+            )
+        assertEquals(setOf(SponsorBlockCategory.INTRO), segments.categoriesSkippedTo(30_000))
+        assertEquals(setOf(SponsorBlockCategory.SPONSOR, SponsorBlockCategory.SELFPROMO), segments.categoriesSkippedTo(160_000))
+        assertTrue(segments.categoriesSkippedTo(50_000).isEmpty())
+    }
+
+    @Test
+    fun changingTheCategoriesRefetchesWithThem() =
+        runBlocking {
+            val urls = mutableListOf<String>()
+            val engine =
+                MockEngine { request ->
+                    urls += request.url.toString()
+                    respond(lacyBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            val client = SponsorBlockClient(HttpClient(engine) { expectSuccess = false }, "https://sb.test", nowMs = { 0L })
+            val video = episode(id = lacy)
+            assertEquals(listOf(seg(0, 250_833, SponsorBlockCategory.INTRO)), client.segments(video, enabled = true))
+            // Intro switched off: a new request without it, and the intro is gone.
+            val noIntro = setOf(SponsorBlockCategory.SPONSOR, SponsorBlockCategory.SELFPROMO, SponsorBlockCategory.INTERACTION)
+            assertTrue(client.segments(video, enabled = true, categories = noIntro).isEmpty())
+            assertEquals(2, urls.size)
+            assertEquals(
+                "https://sb.test/api/skipSegments/1e2b?category=sponsor&category=selfpromo&category=interaction&actionType=skip",
+                urls[1],
+            )
+            // The same choice in another order is the same request, already cached.
+            client.segments(video, enabled = true, categories = noIntro.reversed().toSet())
+            assertEquals(2, urls.size)
+            // Back to the defaults: still cached from the first request.
+            assertEquals(listOf(seg(0, 250_833, SponsorBlockCategory.INTRO)), client.segments(video, enabled = true))
+            assertEquals(2, urls.size)
+            // Outro and preview switched on: asked for, in a fixed order.
+            client.segments(video, enabled = true, categories = SponsorBlockCategory.entries.toSet())
+            assertEquals(
+                "https://sb.test/api/skipSegments/1e2b?category=intro&category=sponsor&category=selfpromo&category=interaction" +
+                    "&category=outro&category=preview&actionType=skip",
+                urls[2],
+            )
+        }
+
+    @Test
+    fun noCategoriesMakesNoRequest() =
+        runBlocking {
+            var calls = 0
+            val engine = MockEngine { calls++; respond(lacyBody, HttpStatusCode.OK) }
+            val client = SponsorBlockClient(HttpClient(engine) { expectSuccess = false }, "https://sb.test")
+            assertTrue(client.segments(episode(id = lacy), enabled = true, categories = emptySet()).isEmpty())
+            assertEquals(0, calls)
         }
 }

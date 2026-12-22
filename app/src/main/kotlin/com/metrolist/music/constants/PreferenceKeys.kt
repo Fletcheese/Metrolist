@@ -165,6 +165,11 @@ val StopMusicOnTaskClearKey = booleanPreferencesKey("stopMusicOnTaskClear")
 // FletchTunes rows 255 and 256: podcast seeking and SponsorBlock. Both default to on.
 val PodcastSeekOnSkipKey = booleanPreferencesKey("podcastSeekOnSkip")
 val SponsorBlockEnabledKey = booleanPreferencesKey("sponsorBlockEnabled")
+
+// FletchTunes row 256: one switch per SponsorBlock category; unset means the category's default
+// (SponsorBlockCategory.defaultOn).
+fun sponsorBlockCategoryKey(category: com.metrolist.music.playback.sponsorblock.SponsorBlockCategory) =
+    booleanPreferencesKey("sponsorBlockCategory_${category.apiName}")
 val ShufflePlaylistFirstKey = booleanPreferencesKey("shufflePlaylistFirst")
 val PreventDuplicateTracksInQueueKey = booleanPreferencesKey("preventDuplicateTracksInQueue")
 val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")

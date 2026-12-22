@@ -68,6 +68,8 @@ import com.metrolist.music.constants.SkipSilenceInstantKey
 import com.metrolist.music.constants.SkipSilenceKey
 import com.metrolist.music.constants.StopMusicOnTaskClearKey
 import com.metrolist.music.constants.SponsorBlockEnabledKey
+import com.metrolist.music.constants.sponsorBlockCategoryKey
+import com.metrolist.music.playback.sponsorblock.SponsorBlockCategory
 import com.metrolist.music.constants.PodcastSeekOnSkipKey
 import com.metrolist.music.constants.VarispeedKey
 import com.metrolist.music.ui.component.DefaultDialog
@@ -212,6 +214,11 @@ fun PlayerSettings(
         SponsorBlockEnabledKey,
         defaultValue = true
     )
+    // FletchTunes row 256: one switch per category, in SponsorBlockCategory order (a fixed count,
+    // so remembering in a loop is stable).
+    val sponsorBlockCategoryStates = SponsorBlockCategory.entries.map { category ->
+        category to rememberPreference(sponsorBlockCategoryKey(category), defaultValue = category.defaultOn)
+    }
     val (podcastSeekOnSkip, onPodcastSeekOnSkipChange) = rememberPreference(
         PodcastSeekOnSkipKey,
         defaultValue = true
@@ -1060,6 +1067,38 @@ fun PlayerSettings(
                     onClick = { onPodcastSeekOnSkipChange(!podcastSeekOnSkip) }
                 ),
             )
+        )
+
+        Spacer(modifier = Modifier.height(27.dp))
+
+        // FletchTunes row 256: which SponsorBlock categories to skip; greyed out while SponsorBlock is off.
+        Material3SettingsGroup(
+            title = stringResource(R.string.sponsorblock_categories_title),
+            items = sponsorBlockCategoryStates.map { (category, state) ->
+                val checked = state.value
+                Material3SettingsItem(
+                    title = { Text(stringResource(category.label)) },
+                    description = { Text(stringResource(category.description)) },
+                    enabled = sponsorBlockEnabled,
+                    trailingContent = {
+                        Switch(
+                            checked = checked,
+                            enabled = sponsorBlockEnabled,
+                            onCheckedChange = { state.value = it },
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (checked) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { state.value = !checked }
+                )
+            }
         )
 
         Spacer(modifier = Modifier.height(27.dp))

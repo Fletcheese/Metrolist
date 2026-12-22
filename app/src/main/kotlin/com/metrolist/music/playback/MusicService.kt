@@ -262,7 +262,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import com.metrolist.music.playback.sponsorblock.SponsorBlockCategory
 import com.metrolist.music.playback.sponsorblock.SponsorBlockClient
+import com.metrolist.music.playback.sponsorblock.categoriesSkippedTo
+import com.metrolist.music.constants.sponsorBlockCategoryKey
 import com.metrolist.music.playback.sponsorblock.SponsorBlockSkipper
 import com.metrolist.music.constants.PodcastSeekOnSkipKey
 import com.metrolist.music.constants.SponsorBlockEnabledKey
@@ -495,17 +498,23 @@ class MusicService :
 
     /**
      * FletchTunes (row 256): SponsorBlock for podcast episodes, after upstream Metrolist v14.
-     * Fetches an episode's sponsor, self-promo and interaction segments when it starts and seeks
-     * past them while it plays.
+     * Fetches an episode's segments in the categories switched on in settings (intro, sponsor,
+     * self-promo and interaction by default) when it starts, and seeks past them while it plays.
+     * Changing a category refetches.
      */
     private fun observeSponsorBlock() {
         combine(
             currentMediaMetadata,
             dataStore.data.map { it[SponsorBlockEnabledKey] ?: true }.distinctUntilChanged(),
-        ) { metadata, enabled -> metadata to enabled }
-            .distinctUntilChanged { old, new -> old.first?.id == new.first?.id && old.second == new.second }
-            .collectLatest(scope) { (metadata, enabled) ->
-                    val segments = SponsorBlockClient.shared.segments(metadata, enabled)
+            dataStore.data
+                .map { prefs -> SponsorBlockCategory.enabled { prefs[sponsorBlockCategoryKey(it)] } }
+                .distinctUntilChanged(),
+        ) { metadata, enabled, categories -> Triple(metadata, enabled, categories) }
+            .distinctUntilChanged { old, new ->
+                old.first?.id == new.first?.id && old.second == new.second && old.third == new.third
+            }
+            .collectLatest(scope) { (metadata, enabled, categories) ->
+                    val segments = SponsorBlockClient.shared.segments(metadata, enabled, categories)
                     if (metadata == null || segments.isEmpty()) return@collectLatest
                     Timber.tag(TAG).d("SponsorBlock: ${segments.size} segment(s) for ${metadata.id}")
                     val skipper = SponsorBlockSkipper(segments)
@@ -518,12 +527,24 @@ class MusicService :
                             if (target != null && !isListenTogetherGuest()) {
                                 Timber.tag(TAG).i("SponsorBlock: skipping ${metadata.id} from ${current.currentPosition} to $target")
                                 current.seekTo(target)
-                                Toast.makeText(this@MusicService, R.string.sponsorblock_skipped, Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this@MusicService, sponsorBlockSkippedText(segments.categoriesSkippedTo(target)), Toast.LENGTH_SHORT).show()
                             }
                         }
                         delay(if (current.isPlaying) 500L else 1_000L)
                     }
                 }
+    }
+
+    /** "Skipped intro", "Skipped intro and sponsor". */
+    private fun sponsorBlockSkippedText(categories: Set<SponsorBlockCategory>): String {
+        val names = categories.map { getString(it.label).lowercase() }
+        val what =
+            when {
+                names.isEmpty() -> getString(R.string.sponsorblock_skipped_segment)
+                names.size == 1 -> names.single()
+                else -> getString(R.string.sponsorblock_skipped_and, names.dropLast(1).joinToString(", "), names.last())
+            }
+        return getString(R.string.sponsorblock_skipped, what)
     }
 
     private fun isListenTogetherGuest(): Boolean =

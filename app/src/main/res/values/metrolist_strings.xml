@@ -1080,6 +1080,22 @@
     <string name="podcast_seek_on_skip">Podcast seek on skip</string>
     <string name="podcast_seek_on_skip_desc">In podcast episodes, Previous and Next on a headset, car, notification or lock screen go back 15 s and forward 30 s. Press three times quickly to change episode</string>
     <string name="sponsorblock">SponsorBlock for podcasts</string>
-    <string name="sponsorblock_desc">Skip sponsor, self-promotion and subscribe-reminder segments in podcast episodes, using crowd-sourced data from sponsor.ajay.app</string>
-    <string name="sponsorblock_skipped">Skipped sponsor segment</string>
+    <string name="sponsorblock_desc">Skip intros, sponsors and other segments in podcast episodes, using crowd-sourced data from sponsor.ajay.app. Choose which below</string>
+    <!-- %1$s: what was skipped, e.g. "intro" or "intro and sponsor" -->
+    <string name="sponsorblock_skipped">Skipped %1$s</string>
+    <string name="sponsorblock_skipped_segment">segment</string>
+    <string name="sponsorblock_skipped_and">%1$s and %2$s</string>
+    <string name="sponsorblock_categories_title">SponsorBlock: what to skip</string>
+    <string name="sponsorblock_category_intro">Intro</string>
+    <string name="sponsorblock_category_intro_desc">Opening animation, theme music or a cold-open montage with no content</string>
+    <string name="sponsorblock_category_sponsor">Sponsor</string>
+    <string name="sponsorblock_category_sponsor_desc">Paid promotions and ad reads</string>
+    <string name="sponsorblock_category_selfpromo">Self-promotion</string>
+    <string name="sponsorblock_category_selfpromo_desc">Unpaid plugs: the host\'s own merch, Patreon, other shows</string>
+    <string name="sponsorblock_category_interaction">Subscribe reminder</string>
+    <string name="sponsorblock_category_interaction_desc">Asking to like, subscribe or follow</string>
+    <string name="sponsorblock_category_outro">Outro</string>
+    <string name="sponsorblock_category_outro_desc">End cards and credits</string>
+    <string name="sponsorblock_category_preview">Preview or recap</string>
+    <string name="sponsorblock_category_preview_desc">Clips of what is coming up, or a recap of earlier episodes</string>
 </resources>

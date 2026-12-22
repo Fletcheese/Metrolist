@@ -5,6 +5,8 @@
 
 package com.metrolist.music.playback.sponsorblock
 
+import androidx.annotation.StringRes
+import com.metrolist.music.R
 import com.metrolist.music.models.MediaMetadata
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -25,11 +27,38 @@ import kotlinx.serialization.json.doubleOrNull
 import java.security.MessageDigest
 
 // FletchTunes: podcast SponsorBlock, ported from upstream Metrolist v14
-// (shared/.../playback/sponsorblock/SponsorBlock.kt). Episodes only, the same three categories,
+// (shared/.../playback/sponsorblock/SponsorBlock.kt). Episodes only, at first the same three categories,
 // the hash-prefix route and the same cache lifetimes. Adapted to this fork's MediaMetadata and
-// OkHttp-backed ktor client.
+// OkHttp-backed ktor client. Row 256 (12-22) added intro, outro and preview, each switchable.
 
-internal val sponsorBlockCategories = setOf("sponsor", "selfpromo", "interaction")
+/**
+ * The SponsorBlock categories episodes can skip, in request order. [defaultOn] is the setting's
+ * value until the listener changes it (Settings > Player and audio > Podcasts).
+ */
+enum class SponsorBlockCategory(
+    val apiName: String,
+    val defaultOn: Boolean,
+    @StringRes val label: Int,
+    @StringRes val description: Int,
+) {
+    INTRO("intro", true, R.string.sponsorblock_category_intro, R.string.sponsorblock_category_intro_desc),
+    SPONSOR("sponsor", true, R.string.sponsorblock_category_sponsor, R.string.sponsorblock_category_sponsor_desc),
+    SELFPROMO("selfpromo", true, R.string.sponsorblock_category_selfpromo, R.string.sponsorblock_category_selfpromo_desc),
+    INTERACTION("interaction", true, R.string.sponsorblock_category_interaction, R.string.sponsorblock_category_interaction_desc),
+    OUTRO("outro", false, R.string.sponsorblock_category_outro, R.string.sponsorblock_category_outro_desc),
+    PREVIEW("preview", false, R.string.sponsorblock_category_preview, R.string.sponsorblock_category_preview_desc),
+    ;
+
+    companion object {
+        fun fromApiName(name: String?): SponsorBlockCategory? = entries.firstOrNull { it.apiName == name }
+
+        /** The categories switched on, given each one's stored setting (null when never set). */
+        fun enabled(stored: (SponsorBlockCategory) -> Boolean?): Set<SponsorBlockCategory> =
+            entries.filterTo(LinkedHashSet()) { stored(it) ?: it.defaultOn }
+    }
+}
+
+internal val defaultSponsorBlockCategories: Set<SponsorBlockCategory> = SponsorBlockCategory.enabled { null }
 private const val MAX_RESPONSE_CHARS = 1024 * 1024
 private const val MAX_SEGMENTS_PER_VIDEO = 1000
 private val videoIdPattern = Regex("[A-Za-z0-9_-]{11}")
@@ -42,18 +71,21 @@ internal fun canSkipPodcastSegments(
     enabled && metadata != null && metadata.isEpisode && metadata.uploadEntityId == null &&
         videoIdPattern.matches(metadata.id)
 
+/** [categories] is more than one when overlapping segments of different categories were merged. */
 internal data class SponsorBlockSegment(
     val startMs: Long,
     val endMs: Long,
+    val categories: Set<SponsorBlockCategory>,
 )
 
 /**
  * Parses a `/api/skipSegments/{prefix}` answer: an array of videos, each with its segments.
- * Keeps only [videoId]'s skip segments in [sponsorBlockCategories], sorted, with overlaps merged.
+ * Keeps only [videoId]'s skip segments in [categories], sorted, with overlaps merged.
  */
 internal fun parseSponsorBlockSegments(
     body: String,
     videoId: String,
+    categories: Set<SponsorBlockCategory> = defaultSponsorBlockCategories,
 ): List<SponsorBlockSegment> {
     if (body.length > MAX_RESPONSE_CHARS) return emptyList()
     val videos = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonArray ?: return emptyList()
@@ -64,11 +96,10 @@ internal fun parseSponsorBlockSegments(
         segments
             .mapNotNull { element ->
                 val segment = element as? JsonObject ?: return@mapNotNull null
-                if ((segment["category"] as? JsonPrimitive)?.contentOrNull !in sponsorBlockCategories ||
-                    (segment["actionType"] as? JsonPrimitive)?.contentOrNull != "skip"
-                ) {
-                    return@mapNotNull null
-                }
+                val category =
+                    SponsorBlockCategory.fromApiName((segment["category"] as? JsonPrimitive)?.contentOrNull)
+                        ?.takeIf { it in categories } ?: return@mapNotNull null
+                if ((segment["actionType"] as? JsonPrimitive)?.contentOrNull != "skip") return@mapNotNull null
                 val range = segment["segment"] as? JsonArray ?: return@mapNotNull null
                 if (range.size != 2) return@mapNotNull null
                 val start = (range[0] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
@@ -76,13 +107,14 @@ internal fun parseSponsorBlockSegments(
                 if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start || end * 1000 >= Long.MAX_VALUE.toDouble()) {
                     return@mapNotNull null
                 }
-                SponsorBlockSegment((start * 1000).toLong(), (end * 1000).toLong()).takeIf { it.endMs > it.startMs }
+                SponsorBlockSegment((start * 1000).toLong(), (end * 1000).toLong(), setOf(category)).takeIf { it.endMs > it.startMs }
             }.sortedBy { it.startMs }
     val merged = mutableListOf<SponsorBlockSegment>()
     for (segment in valid) {
         val previous = merged.lastOrNull()
         if (previous != null && segment.startMs <= previous.endMs) {
-            merged[merged.lastIndex] = previous.copy(endMs = maxOf(previous.endMs, segment.endMs))
+            merged[merged.lastIndex] =
+                previous.copy(endMs = maxOf(previous.endMs, segment.endMs), categories = previous.categories + segment.categories)
         } else {
             merged += segment
         }
@@ -98,6 +130,10 @@ internal fun List<SponsorBlockSegment>.skipTarget(
     positionMs: Long,
     durationMs: Long,
 ): Long? = firstOrNull { positionMs >= it.startMs && positionMs < it.endMs && (durationMs <= 0 || it.endMs <= durationMs) }?.endMs
+
+/** The categories of the segment a skip to [target] passes over, for the "Skipped intro" toast. */
+internal fun List<SponsorBlockSegment>.categoriesSkippedTo(target: Long): Set<SponsorBlockCategory> =
+    firstOrNull { it.endMs == target }?.categories.orEmpty()
 
 /** The first 4 hex characters of the video id's SHA-256, for the privacy-preserving route. */
 internal fun sponsorBlockHashPrefix(videoId: String): String =
@@ -123,26 +159,31 @@ class SponsorBlockClient internal constructor(
     internal suspend fun segments(
         metadata: MediaMetadata?,
         enabled: Boolean,
+        categories: Set<SponsorBlockCategory> = defaultSponsorBlockCategories,
     ): List<SponsorBlockSegment> {
-        if (!canSkipPodcastSegments(metadata, enabled)) return emptyList()
+        if (!canSkipPodcastSegments(metadata, enabled) || categories.isEmpty()) return emptyList()
         val videoId = requireNotNull(metadata).id
+        // In request order, so the same choice always gives the same request and cache entry.
+        val requested = SponsorBlockCategory.entries.filter { it in categories }
+        // The categories are part of the key: changing the setting fetches afresh.
+        val cacheKey = videoId + "|" + requested.joinToString(",") { it.apiName }
         return mutex.withLock {
-            cache[videoId]?.let {
+            cache[cacheKey]?.let {
                 val lifetimeMs = if (it.segments.isEmpty()) EMPTY_LIFETIME_MS else LIFETIME_MS
                 if (nowMs() - it.fetchedAtMs < lifetimeMs) return@withLock it.segments
-                cache.remove(videoId)
+                cache.remove(cacheKey)
             }
             val segments =
                 try {
                     withTimeout(TIMEOUT_MS) {
                         val response =
                             httpClient.get("$baseUrl/api/skipSegments/${sponsorBlockHashPrefix(videoId)}") {
-                                sponsorBlockCategories.forEach { parameter("category", it) }
+                                requested.forEach { parameter("category", it.apiName) }
                                 parameter("actionType", "skip")
                             }
                         // 404 is SponsorBlock's "no segments", not an error.
                         if (response.status == HttpStatusCode.OK) {
-                            parseSponsorBlockSegments(response.bodyAsText(), videoId)
+                            parseSponsorBlockSegments(response.bodyAsText(), videoId, categories)
                         } else {
                             emptyList()
                         }
@@ -154,7 +195,7 @@ class SponsorBlockClient internal constructor(
                     emptyList()
                 }
             if (cache.size >= MAX_CACHED_VIDEOS) cache.remove(cache.keys.first())
-            cache[videoId] = CachedSegments(segments, nowMs())
+            cache[cacheKey] = CachedSegments(segments, nowMs())
             segments
         }
     }
