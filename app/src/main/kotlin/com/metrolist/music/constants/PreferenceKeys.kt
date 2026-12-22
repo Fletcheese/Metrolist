@@ -170,6 +170,10 @@ val SponsorBlockEnabledKey = booleanPreferencesKey("sponsorBlockEnabled")
 // (SponsorBlockCategory.defaultOn).
 fun sponsorBlockCategoryKey(category: com.metrolist.music.playback.sponsorblock.SponsorBlockCategory) =
     booleanPreferencesKey("sponsorBlockCategory_${category.apiName}")
+
+// FletchTunes row 258: per show, "Play ad-free YouTube version"; unset means on.
+fun adFreeSourceKey(show: com.metrolist.music.playback.adfree.AdFreeShow) =
+    booleanPreferencesKey("adFreeSource_${show.key}")
 val ShufflePlaylistFirstKey = booleanPreferencesKey("shufflePlaylistFirst")
 val PreventDuplicateTracksInQueueKey = booleanPreferencesKey("preventDuplicateTracksInQueue")
 val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")

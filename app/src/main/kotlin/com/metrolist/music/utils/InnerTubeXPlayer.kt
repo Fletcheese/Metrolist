@@ -45,7 +45,10 @@ object InnerTubeXPlayer {
 
     private val bundleMutex = Mutex()
     private val streamClientFailures = java.util.concurrent.ConcurrentHashMap<String, FailedStreamClients>()
-    private const val PUBLISHER_AUDIO_CLIENT = "WEB_REMIX_PUBLISHER"
+    const val PUBLISHER_AUDIO_CLIENT = "WEB_REMIX_PUBLISHER"
+
+    /** The agent sent to podcast publishers' audio hosts (and their RSS). */
+    val PUBLISHER_USER_AGENT: String = "FletchTunes (Linux; Android) ExoPlayerLib/" + androidx.media3.common.MediaLibraryInfo.VERSION
     private val publisherAudioVideoIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     @Synchronized
@@ -160,8 +163,10 @@ object InnerTubeXPlayer {
             streamUrl = audio.url,
             streamExpiresInSeconds = audio.expiresInSeconds?.coerceAtLeast(1) ?: DEFAULT_STREAM_TTL_SECONDS,
             streamClient = PUBLISHER_AUDIO_CLIENT,
-            // No YouTube headers or cookies go to the publisher's host.
-            streamHeaders = emptyMap(),
+            // No YouTube headers or cookies go to the publisher's host. A User-Agent does: without one
+            // OkHttp sends `okhttp/x`, which Buzzsprout's audio host answers with 403 (row 258:
+            // every Intentionally Blank episode failed with "Source error").
+            streamHeaders = mapOf("User-Agent" to PUBLISHER_USER_AGENT),
             requireBoundedRange = false,
             rangeChunkSizeBytes = 1_024L * 1_024L,
             useRangeChunks = false,

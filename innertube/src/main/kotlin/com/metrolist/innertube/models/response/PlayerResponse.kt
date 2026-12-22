@@ -112,6 +112,8 @@ data class PlayerResponse(
         val musicVideoType: String?,
         val viewCount: String?,
         val thumbnail: Thumbnails,
+        /** FletchTunes (row 258): the description, whose chapter list the ad-free swap reads. */
+        val shortDescription: String? = null,
     )
 
     @Serializable

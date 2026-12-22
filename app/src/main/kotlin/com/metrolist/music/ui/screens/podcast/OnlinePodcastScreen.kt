@@ -77,6 +77,12 @@ import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.adfree.AdFreeShow
+import com.metrolist.music.playback.adfree.AdFreeShows
+import com.metrolist.music.constants.adFreeSourceKey
+import com.metrolist.music.utils.rememberPreference
+import androidx.compose.material3.FilterChip
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.HidePlayedChip
@@ -206,6 +212,12 @@ fun OnlinePodcastScreen(
                                 onClick = { viewModel.setHidePlayedEpisodes(!hidePlayedEpisodes) },
                             )
                         }
+                        // FletchTunes row 258: shows whose channel posts the episodes without ads.
+                        AdFreeShows.forPodcast(podcastItem.id, podcastItem.title)?.let { show ->
+                            item(key = "adfree_source_toggle") {
+                                AdFreeSourceChip(show)
+                            }
+                        }
                     }
 
                     itemsIndexed(
@@ -224,7 +236,18 @@ fun OnlinePodcastScreen(
                                             playerConnection.togglePlayPause()
                                         } else {
                                             Timber.d("Playing episode: ${episode.title}, index: $index, total episodes: ${filteredEpisodes.size}")
-                                            val mediaItems = filteredEpisodes.map { it.toMediaMetadata().toMediaItem() }
+                                            // Row 258: every episode carries its show, so the player can
+                                            // tell which show's channel to look in.
+                                            val mediaItems =
+                                                filteredEpisodes.map { item ->
+                                                    item.toMediaMetadata().let { meta ->
+                                                        if (meta.album == null) {
+                                                            meta.copy(album = MediaMetadata.Album(podcastItem.id, podcastItem.title))
+                                                        } else {
+                                                            meta
+                                                        }
+                                                    }.toMediaItem()
+                                                }
                                             Timber.d("Created ${mediaItems.size} media items for queue")
                                             playerConnection.playQueue(
                                                 ListQueue(
@@ -426,5 +449,25 @@ private fun PodcastHeader(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+/**
+ * FletchTunes row 258: "Play ad-free YouTube version" for a show whose channel posts its episodes.
+ * On by default; off plays the podcast feed's audio.
+ */
+@Composable
+private fun AdFreeSourceChip(show: AdFreeShow) {
+    var enabled by rememberPreference(key = adFreeSourceKey(show), defaultValue = true)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        FilterChip(
+            selected = enabled,
+            onClick = { enabled = !enabled },
+            label = { Text(stringResource(R.string.adfree_source_toggle)) },
+            leadingIcon = { Icon(painterResource(R.drawable.youtube_source), null, Modifier.size(18.dp)) },
+        )
     }
 }

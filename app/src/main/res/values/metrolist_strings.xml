@@ -1084,6 +1084,11 @@
     <!-- %1$s: what was skipped, e.g. "intro" or "intro and sponsor" -->
     <string name="sponsorblock_skipped">Skipped %1$s</string>
     <string name="sponsorblock_skipped_segment">segment</string>
+    <!-- FletchTunes row 258: ad-free source -->
+    <string name="adfree_source_toggle">Play ad-free YouTube version</string>
+    <string name="audio_source_adfree_upload">YouTube upload (ad-free)</string>
+    <string name="audio_source_podcast_feed">Podcast feed (RSS)</string>
+    <string name="audio_source_youtube">YouTube</string>
     <string name="sponsorblock_skipped_and">%1$s and %2$s</string>
     <string name="sponsorblock_categories_title">SponsorBlock: what to skip</string>
     <string name="sponsorblock_category_intro">Intro</string>

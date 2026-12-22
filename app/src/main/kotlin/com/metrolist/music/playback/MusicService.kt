@@ -58,6 +58,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -269,12 +270,18 @@ import com.metrolist.music.constants.sponsorBlockCategoryKey
 import com.metrolist.music.playback.sponsorblock.SponsorBlockSkipper
 import com.metrolist.music.constants.PodcastSeekOnSkipKey
 import com.metrolist.music.constants.SponsorBlockEnabledKey
+import com.metrolist.music.constants.adFreeSourceKey
+import com.metrolist.music.playback.adfree.AdFreeSourceResolver
+import com.metrolist.music.playback.adfree.AdFreeSwap
+import com.metrolist.music.playback.adfree.EpisodeAudioSource
+import kotlinx.coroutines.flow.update
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.time.LocalDateTime
 import javax.inject.Inject
 import kotlin.random.Random
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 private const val INSTANT_SILENCE_SKIP_STEP_MS = 15_000L
 private const val INSTANT_SILENCE_SKIP_SETTLE_MS = 350L
@@ -376,6 +383,72 @@ class MusicService :
     val waitingForNetworkConnection = MutableStateFlow(false)
     private val isNetworkConnected = MutableStateFlow(false)
     val currentStreamClient = MutableStateFlow<String?>(null)
+
+    /** FletchTunes (row 258): where each recently loaded item's audio came from, by media id. */
+    val episodeAudioSources = MutableStateFlow<Map<String, EpisodeAudioSource>>(emptyMap())
+
+    /** FletchTunes (row 258): podcast-feed episodes played from the show's ad-free channel upload. */
+    val adFreeSource: AdFreeSourceResolver by lazy {
+        AdFreeSourceResolver(
+            context = this,
+            isShowEnabled = { show -> dataStore.data.first()[adFreeSourceKey(show)] ?: true },
+            metadataFor = { id ->
+                val queued =
+                    runCatching {
+                        withContext(Dispatchers.Main) {
+                            player.findNextMediaItemById(id)?.metadata
+                                ?: secondaryPlayer?.findNextMediaItemById(id)?.metadata
+                        }
+                    }.getOrNull()
+                val stored = withContext(Dispatchers.IO) { database.song(id).first() }?.toMediaMetadata()
+                // The queued copy has the live title; the stored row may know the show when it does not.
+                when {
+                    queued == null -> stored
+                    queued.album == null && stored?.album != null -> queued.copy(album = stored.album)
+                    else -> queued
+                }
+            },
+        )
+    }
+
+    private fun recordAudioSource(
+        mediaId: String,
+        source: EpisodeAudioSource?,
+    ) {
+        episodeAudioSources.update { sources ->
+            val next = LinkedHashMap(sources)
+            next.remove(mediaId)
+            if (source != null) next[mediaId] = source
+            while (next.size > 50) next.remove(next.keys.first())
+            next
+        }
+    }
+
+    private fun isDownloadedMedia(mediaId: String): Boolean =
+        runCatching { downloadCache.getCachedSpans(mediaId).isNotEmpty() }.getOrDefault(false)
+
+    /** Row 258: the player's position as the stored (feed-time) position of [mediaId]. */
+    private fun storedPosition(
+        mediaId: String?,
+        playerPositionMs: Long,
+    ): Long = mediaId?.let { adFreeSource.pinnedSwap(it) }?.toFeed(playerPositionMs) ?: playerPositionMs
+
+    /** Row 258: the player's length of [mediaId] as the episode's (feed-time) length. */
+    private fun storedDuration(
+        mediaId: String,
+        playerDurationMs: Long,
+    ): Long {
+        val swap = adFreeSource.pinnedSwap(mediaId) ?: return playerDurationMs
+        return swap.feedDurationMs.takeIf { swap.translate && it > 0 } ?: swap.toFeed(playerDurationMs)
+    }
+
+    /** Row 258: a stored (feed-time) position of [mediaId] as a position in what will play. */
+    private suspend fun playerPosition(
+        mediaId: String,
+        storedPositionMs: Long,
+    ): Long =
+        adFreeSource.decide(mediaId, downloaded = withContext(Dispatchers.IO) { isDownloadedMedia(mediaId) })
+            ?.toUpload(storedPositionMs) ?: storedPositionMs
 
     private lateinit var audioQuality: com.metrolist.music.constants.AudioQuality
 
@@ -509,14 +582,18 @@ class MusicService :
             dataStore.data
                 .map { prefs -> SponsorBlockCategory.enabled { prefs[sponsorBlockCategoryKey(it)] } }
                 .distinctUntilChanged(),
-        ) { metadata, enabled, categories -> Triple(metadata, enabled, categories) }
-            .distinctUntilChanged { old, new ->
-                old.first?.id == new.first?.id && old.second == new.second && old.third == new.third
-            }
-            .collectLatest(scope) { (metadata, enabled, categories) ->
-                    val segments = SponsorBlockClient.shared.segments(metadata, enabled, categories)
+            // Row 258: an episode playing its ad-free upload is looked up by the upload's id, whose
+            // timeline the player is on.
+            adFreeSource.activeSwaps,
+        ) { metadata, enabled, categories, swaps ->
+            SponsorBlockRequest(metadata, metadata?.let { swaps[it.id]?.videoId } ?: metadata?.id, enabled, categories)
+        }
+            .distinctUntilChanged()
+            .collectLatest(scope) { (metadata, lookupId, enabled, categories) ->
+                    val lookup = if (metadata != null && lookupId != null && lookupId != metadata.id) metadata.copy(id = lookupId) else metadata
+                    val segments = SponsorBlockClient.shared.segments(lookup, enabled, categories)
                     if (metadata == null || segments.isEmpty()) return@collectLatest
-                    Timber.tag(TAG).d("SponsorBlock: ${segments.size} segment(s) for ${metadata.id}")
+                    Timber.tag(TAG).d("SponsorBlock: ${segments.size} segment(s) for ${metadata.id} (looked up as $lookupId)")
                     val skipper = SponsorBlockSkipper(segments)
                     // collectLatest cancels this loop (at the delay) when the episode or setting changes.
                     while (true) {
@@ -533,6 +610,19 @@ class MusicService :
                         delay(if (current.isPlaying) 500L else 1_000L)
                     }
                 }
+    }
+
+    private data class SponsorBlockRequest(
+        val metadata: com.metrolist.music.models.MediaMetadata?,
+        val lookupId: String?,
+        val enabled: Boolean,
+        val categories: Set<SponsorBlockCategory>,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is SponsorBlockRequest && other.metadata?.id == metadata?.id && other.lookupId == lookupId &&
+                other.enabled == enabled && other.categories == categories
+
+        override fun hashCode(): Int = listOf(metadata?.id, lookupId, enabled, categories).hashCode()
     }
 
     /** "Skipped intro", "Skipped intro and sponsor". */
@@ -1555,15 +1645,16 @@ class MusicService :
                 // episode changes already save it, so this is only a crash safety net: once a
                 // minute rather than every 15 s.
                 val currentMetadata = player.currentMediaItem?.metadata
+                // Row 258: episode positions and lengths are kept in feed time (see storedPosition).
                 if (currentMetadata?.isEpisode == true && player.duration != C.TIME_UNSET) {
-                    previousEpisodeDurationMs = player.duration
+                    previousEpisodeDurationMs = storedDuration(currentMetadata.id, player.duration)
                 }
                 if (currentMetadata?.isEpisode == true && player.isPlaying && player.currentPosition > 0) {
-                    previousEpisodePosition = player.currentPosition
+                    previousEpisodePosition = storedPosition(currentMetadata.id, player.currentPosition)
                 }
                 if (ticks % 4 == 0 && currentMetadata?.isEpisode == true && player.isPlaying && player.currentPosition > 0) {
-                    previousEpisodePosition = player.currentPosition
-                    saveEpisodePosition(currentMetadata.id, player.currentPosition)
+                    previousEpisodePosition = storedPosition(currentMetadata.id, player.currentPosition)
+                    saveEpisodePosition(currentMetadata.id, previousEpisodePosition)
                 }
                 historyReporters.values.forEach { it.onPlaybackTick() }
             }
@@ -1666,12 +1757,15 @@ class MusicService :
             createReport = { videoId ->
                 val account = Triple(YouTube.cookie, YouTube.dataSyncId, YouTube.authUser)
                 val nonce = com.metrolist.innertubex.extraction.generateClientPlaybackNonce()
+                // Row 258: an episode playing its ad-free upload reports against the upload, the
+                // timeline the watch-time pings describe and the video YouTube then shows progress on.
+                val reportedId = adFreeSource.pinnedSwap(videoId)?.videoId ?: videoId
                 suspend {
                     withContext(Dispatchers.IO) {
-                        YouTube.registerPlayback(videoId, nonce) {
+                        YouTube.registerPlayback(reportedId, nonce) {
                             !dataStore.get(PauseListenHistoryKey, false) &&
                                 account == Triple(YouTube.cookie, YouTube.dataSyncId, YouTube.authUser)
-                        }.onFailure { Timber.tag(TAG).w(it, "Playback ping failed for $videoId") }
+                        }.onFailure { Timber.tag(TAG).w(it, "Playback ping failed for $reportedId") }
                             .getOrNull()
                             ?.let(::watchtimeSink)
                     }
@@ -3258,19 +3352,26 @@ class MusicService :
      */
     private fun restoreEpisodePosition(episodeId: String) {
         scope.launch(Dispatchers.IO + SilentHandler) {
+            // Row 258: stored positions are feed time; an episode playing its ad-free upload seeks
+            // to the matching point of the upload.
+            val swap = adFreeSource.decide(episodeId, downloaded = isDownloadedMedia(episodeId))
             val savedPosition = database.getPlaybackPosition(episodeId)?.takeIf { it > 0 }
-            val dbDurationMs = (database.getDuration(episodeId) ?: 0) * 1000L
+            val dbDurationMs =
+                ((database.getDuration(episodeId) ?: 0) * 1000L).takeIf { it > 0 }
+                    ?: swap?.feedDurationMs?.takeIf { swap.translate && it > 0 }
+                    ?: 0L
             val youtubePercent = EpisodeResumeHints.youtubePercent(episodeId)?.takeIf { it > 0 }
             if (savedPosition == null && youtubePercent == null) return@launch
             withContext(Dispatchers.Main) {
                 // YouTube gives a percentage, so it needs the length; list items from a show page
                 // carry none, so wait briefly for the player to learn it.
-                var durationMs = dbDurationMs.takeIf { it > 0 } ?: player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+                fun playerFeedDuration() = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { swap?.toFeed(it) ?: it }
+                var durationMs = dbDurationMs.takeIf { it > 0 } ?: playerFeedDuration()
                 var waited = 0
                 while (durationMs == null && waited < 10_000 && player.currentMediaItem?.mediaId == episodeId) {
                     delay(200)
                     waited += 200
-                    durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+                    durationMs = playerFeedDuration()
                 }
                 if (player.currentMediaItem?.mediaId != episodeId) return@withContext
                 val merged = EpisodeProgress.percent(youtubePercent, savedPosition, durationMs?.let { (it / 1000).toInt() })
@@ -3281,9 +3382,11 @@ class MusicService :
                 val youtubeMs = if (youtubePercent != null && durationMs != null) durationMs * youtubePercent / 100 else 0L
                 val target = maxOf(savedPosition ?: 0L, youtubeMs)
                 if (target > 0) {
-                    player.seekTo(target)
+                    val seekTo = swap?.toUpload(target) ?: target
+                    player.seekTo(seekTo)
                     Timber.tag(TAG).d(
-                        "Restored episode position: $episodeId to ${target}ms (local=${savedPosition}ms, youtube=$youtubePercent% of ${durationMs}ms)",
+                        "Restored episode position: $episodeId to ${target}ms (local=${savedPosition}ms, youtube=$youtubePercent% of ${durationMs}ms)" +
+                            (swap?.let { " = ${seekTo}ms of ad-free upload ${it.videoId}" } ?: ""),
                     )
                 }
             }
@@ -3331,6 +3434,8 @@ class MusicService :
             ) {
                 dropFinishedPodcastEpisode(episodeId)
             }
+            // Row 258: the next play of it decides its source afresh (from the stored answer).
+            if (episodeId != mediaItem?.mediaId) adFreeSource.release(episodeId)
         }
         previousEpisodeId = null
         previousEpisodePosition = 0L
@@ -3446,7 +3551,7 @@ class MusicService :
             // FletchTunes listened marker: the last episode in the queue played to its end.
             val endedEpisodeId = player.currentMediaItem?.metadata?.takeIf { it.isEpisode }?.let { episode ->
                 previousEpisodePosition = 0L
-                markEpisodeFinished(episode.id, player.duration.takeIf { it != C.TIME_UNSET } ?: 0L)
+                markEpisodeFinished(episode.id, player.duration.takeIf { it != C.TIME_UNSET }?.let { storedDuration(episode.id, it) } ?: 0L)
                 episode.id
             }
 
@@ -3567,8 +3672,8 @@ class MusicService :
         if (!playWhenReady) {
             val currentMetadata = player.currentMediaItem?.metadata
             if (currentMetadata?.isEpisode == true && player.currentPosition > 0) {
-                saveEpisodePosition(currentMetadata.id, player.currentPosition)
-                previousEpisodePosition = player.currentPosition
+                previousEpisodePosition = storedPosition(currentMetadata.id, player.currentPosition)
+                saveEpisodePosition(currentMetadata.id, previousEpisodePosition)
             }
         }
 
@@ -3952,6 +4057,8 @@ class MusicService :
         // healthy; don't let the delayed reset from onPlaybackStateChanged wipe its retry
         // count out from under this failure.
         retryResetJob?.cancel()
+
+        if (mediaId != null && handleAdFreeUploadError(mediaId, error)) return
 
         if (mediaId != null && hasExceededRetryLimit(mediaId)) {
             Timber.tag(TAG).w("Song $mediaId has exceeded retry limit, skipping")
@@ -4735,6 +4842,8 @@ class MusicService :
     ): DataSource.Factory {
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
+            // Row 258: a feed episode with a confident channel-upload match plays the upload.
+            resolveAdFreeUpload(dataSpec, mediaId, normalizationProcessor, playerProvider)?.let { return@Factory it }
             val storedFormat = runBlocking(Dispatchers.IO) { database.format(mediaId).first() }
             applyAudioNormalizationBeforePlayback(
                 processor = normalizationProcessor,
@@ -4762,19 +4871,28 @@ class MusicService :
                         else -> CHUNK_LENGTH // contentLength unknown yet — fall back to old probe size
                     }
 
+                // Row 258: publisher audio is stored as MP3; YouTube's streams are Opus or AAC.
+                val cachedSource =
+                    if (storedFormat?.mimeType == "audio/mpeg") EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE
                 if (downloadCache.isCached(mediaId, dataSpec.position, requiredLength)) {
                     recoverSongDeduped(mediaId)
+                    recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
                 if (usePlayerCache && playerCache.isCached(mediaId, dataSpec.position, requiredLength)) {
                     recoverSongDeduped(mediaId)
+                    recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
                 songUrlCache[mediaId]?.let { cachedStream ->
                     recoverSongDeduped(mediaId)
                     currentStreamClient.value = cachedStream.clientName
+                    recordAudioSource(
+                        mediaId,
+                        if (cachedStream.clientName == InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT) EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE,
+                    )
                     return@Factory dataSpec.withResolvedStream(cachedStream)
                 }
             } else {
@@ -4881,6 +4999,10 @@ class MusicService :
 
                 val streamUrl = nonNullPlayback.streamUrl
                 currentStreamClient.value = nonNullPlayback.streamClient
+                recordAudioSource(
+                    mediaId,
+                    if (nonNullPlayback.streamClient == InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT) EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE,
+                )
 
                 songUrlCache.put(
                     mediaId = mediaId,
@@ -4906,6 +5028,112 @@ class MusicService :
                 )
             }
         }
+    }
+
+    /** Row 258: loudness of each ad-free upload fetched this run, by its cache key. */
+    private val adFreeLoudness = ConcurrentHashMap<String, Pair<Double?, Double?>>()
+
+    /** Row 258: upload cache keys already retried once after a playback error. */
+    private val adFreeRetried = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Row 258: the upload's stream for [mediaId] when it is a feed episode that plays its ad-free
+     * channel upload, or null to resolve [mediaId] as usual. The upload's bytes and stream URL are
+     * cached under the swap's own key, never under the episode's. Downloaded episodes play the
+     * download. A failed stream extraction throws, and [onPlayerError] then falls back to the feed.
+     */
+    private fun resolveAdFreeUpload(
+        dataSpec: DataSpec,
+        mediaId: String,
+        normalizationProcessor: VolumeNormalizationAudioProcessor,
+        playerProvider: () -> ExoPlayer?,
+    ): DataSpec? {
+        val swap: AdFreeSwap =
+            when {
+                adFreeSource.pinnedSwap(mediaId) != null -> adFreeSource.pinnedSwap(mediaId)
+                adFreeSource.isDecided(mediaId) -> null
+                else -> runBlocking(Dispatchers.IO) { adFreeSource.decide(mediaId, downloaded = isDownloadedMedia(mediaId)) }
+            } ?: return null
+        val key = swap.cacheKey
+        val keyed = dataSpec.buildUpon().setKey(key).build()
+        fun ready(stream: CachedStreamUrl?): DataSpec {
+            currentStreamClient.value = stream?.clientName ?: currentStreamClient.value
+            recordAudioSource(mediaId, EpisodeAudioSource.ADFREE_UPLOAD)
+            adFreeLoudness[key]?.let { (loudness, perceptual) ->
+                applyAudioNormalizationBeforePlayback(normalizationProcessor, playerProvider, mediaId, loudness, perceptual)
+            }
+            return stream?.let { keyed.withResolvedStream(it) } ?: keyed
+        }
+
+        val requiredLength = if (dataSpec.length >= 0) dataSpec.length else CHUNK_LENGTH
+        if (dataStore.get(EnableSongCacheKey, true) && playerCache.isCached(key, dataSpec.position, requiredLength)) return ready(null)
+        songUrlCache[key]?.let { return ready(it) }
+
+        val cacheGeneration = songUrlCache.generation(key)
+        Timber.tag(TAG).i("FETCHING AD-FREE STREAM: ${swap.videoId} for episode $mediaId | quality=$audioQuality")
+        val playback =
+            runBlocking(Dispatchers.IO) {
+                InnerTubeXPlayer.playerResponseForPlayback(
+                    swap.videoId,
+                    audioQuality = audioQuality,
+                    connectivityManager = connectivityManager,
+                )
+            }.getOrNull()?.takeIf { it.streamClient != InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT }
+                ?: throw PlaybackException(
+                    "No stream for ad-free upload ${swap.videoId}",
+                    null,
+                    PlaybackException.ERROR_CODE_REMOTE_ERROR,
+                )
+        adFreeLoudness[key] = playback.audioConfig?.loudnessDb to playback.audioConfig?.perceptualLoudnessDb
+        songUrlCache.put(
+            mediaId = key,
+            url = playback.streamUrl,
+            requestHeaders = playback.streamHeaders,
+            clientName = playback.streamClient,
+            expiresInSeconds = playback.streamExpiresInSeconds,
+            requireBoundedRange = playback.requireBoundedRange,
+            rangeChunkSizeBytes = playback.rangeChunkSizeBytes,
+            useRangeChunks = playback.useRangeChunks,
+            expectedGeneration = cacheGeneration,
+        )
+        return ready(
+            CachedStreamUrl(
+                url = playback.streamUrl,
+                requestHeaders = playback.streamHeaders,
+                clientName = playback.streamClient,
+                requireBoundedRange = playback.requireBoundedRange,
+                rangeChunkSizeBytes = playback.rangeChunkSizeBytes,
+                useRangeChunks = playback.useRangeChunks,
+            ),
+        )
+    }
+
+    /**
+     * Row 258: a playback error while an episode plays its ad-free upload. The first one refreshes
+     * the upload's stream; the next plays the feed from the same point (in feed time). True when
+     * handled here.
+     */
+    private fun handleAdFreeUploadError(
+        mediaId: String,
+        error: PlaybackException,
+    ): Boolean {
+        val swap = adFreeSource.pinnedSwap(mediaId) ?: return false
+        if (isAudioRendererError(error)) return false
+        songUrlCache.invalidate(swap.cacheKey)
+        val index = player.currentMediaItemIndex
+        val uploadPosition = player.currentPosition.coerceAtLeast(0L)
+        if (adFreeRetried.add(swap.cacheKey)) {
+            Timber.tag(TAG).w("Ad-free upload ${swap.videoId} failed for $mediaId; refreshing its stream")
+            player.seekTo(index, uploadPosition)
+        } else {
+            adFreeSource.markFailed(mediaId)
+            recordAudioSource(mediaId, null)
+            val feedPosition = swap.toFeed(uploadPosition)
+            Timber.tag(TAG).w("Ad-free upload ${swap.videoId} failed again; $mediaId plays the feed from ${feedPosition}ms")
+            player.seekTo(index, feedPosition)
+        }
+        player.prepare()
+        return true
     }
 
     private fun createMediaSourceFactory(
@@ -5115,7 +5343,7 @@ class MusicService :
         val items = order.mapNotNull { player.getMediaItemAt(it).metadata }
         if (items.isEmpty() || items.size != order.size) return
         val index = order.indexOf(player.currentMediaItemIndex).coerceAtLeast(0)
-        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val positionMs = storedPosition(player.currentMediaItem?.mediaId, player.currentPosition.coerceAtLeast(0L))
         // For a shuffled queue, also each song's place in the real order, so resuming it later
         // keeps both the real order and this exact shuffle order (FletchTunes).
         val shuffled = player.shuffleModeEnabled
@@ -5334,7 +5562,7 @@ class MusicService :
         val index = playOrderIndices().indexOf(player.currentMediaItemIndex)
         if (index < 0) return
         val songId = player.currentMediaItem?.mediaId
-        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val positionMs = storedPosition(songId, player.currentPosition.coerceAtLeast(0L))
         enqueueBoardWrite {
             runCatching { queueBoard.recordPlaybackState(id, index, songId, positionMs) }
                 .onFailure { Timber.tag(TAG).e(it, "Failed to record queue playback state") }
@@ -5568,7 +5796,7 @@ class MusicService :
         val currentMetadata = player.currentMediaItem?.metadata
         if (currentMetadata?.isEpisode == true && player.currentPosition > 0) {
             runBlocking(Dispatchers.IO) {
-                database.updatePlaybackPosition(currentMetadata.id, player.currentPosition)
+                database.updatePlaybackPosition(currentMetadata.id, storedPosition(currentMetadata.id, player.currentPosition))
             }
         }
 

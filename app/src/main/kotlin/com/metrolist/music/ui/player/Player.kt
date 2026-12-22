@@ -142,6 +142,7 @@ import com.metrolist.music.LocalDownloadUtil
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
+import com.metrolist.music.playback.adfree.EpisodeAudioSource
 import com.metrolist.music.constants.CropAlbumArtKey
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.HidePlayerThumbnailKey
@@ -1162,6 +1163,40 @@ fun BottomSheetPlayer(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                    }
+
+                    // FletchTunes row 258: where the episode's audio is coming from. YouTube syncs
+                    // progress per video, so this says which copy (feed episode or channel upload)
+                    // the progress lands on.
+                    if (mediaMetadata.isEpisode) {
+                        val audioSources by playerConnection.service.episodeAudioSources.collectAsStateWithLifecycle()
+                        audioSources[mediaMetadata.id]?.let { source ->
+                            val (icon, label) =
+                                when (source) {
+                                    EpisodeAudioSource.ADFREE_UPLOAD -> R.drawable.youtube_source to R.string.audio_source_adfree_upload
+                                    EpisodeAudioSource.PODCAST_FEED -> R.drawable.podcast_feed to R.string.audio_source_podcast_feed
+                                    EpisodeAudioSource.YOUTUBE -> R.drawable.youtube_source to R.string.audio_source_youtube
+                                }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 4.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(icon),
+                                    contentDescription = null,
+                                    tint = TextBackgroundColor.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(label),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextBackgroundColor.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 
