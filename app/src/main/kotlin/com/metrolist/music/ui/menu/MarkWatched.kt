@@ -26,30 +26,25 @@ import com.metrolist.music.R
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.utils.EpisodeProgress
-import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.utils.episodeProgress
 import kotlinx.coroutines.flow.collectLatest
 
 /**
  * FletchTunes (row 252): "Mark watched" for the long-press menu of a podcast episode. It does what
- * finishing the episode does. Null for a song, and for an episode that is already played.
+ * finishing the episode does. Null for a song, and for an episode that finished or was marked here;
+ * one that only YouTube shows as played can stay in a queue, so it can still be marked.
  */
 @Composable
 fun markWatchedMenuItem(
     id: String,
     isEpisode: Boolean,
     onDismiss: () -> Unit,
-    youtubePercent: Int? = null,
 ): Material3MenuItemData? {
     if (!isEpisode) return null
     val playerConnection = LocalPlayerConnection.current ?: return null
     val database = LocalDatabase.current
     val progressFlow =
-        remember(id, youtubePercent) {
-            database.episodeProgress(
-                listOf(EpisodeProgress.Ref(id, youtubePercent ?: EpisodeResumeHints.youtubePercent(id), null)),
-            )
-        }
+        remember(id) { database.episodeProgress(listOf(EpisodeProgress.Ref(id, null, null))) }
     val progress by progressFlow.collectAsStateWithLifecycle(emptyMap())
     if (EpisodeProgress.isPlayed(progress[id])) return null
     return Material3MenuItemData(

@@ -1677,7 +1677,17 @@ class MusicService :
             combine(EpisodeResumeHints.version, EpisodeMarks.version) { hints, marks -> hints to marks }
                 .drop(1)
                 .debounce(2.seconds)
-                .collect { sweepPlayed("progress changed") }
+                .collect {
+                    if (connectivityManager.activeNetwork != null) {
+                        runCatching { checkWhoHostsPlayedEpisodes(queueBoard) }
+                            .onFailure { if (it is CancellationException) throw it }
+                    }
+                    sweepPlayed("progress changed")
+                }
+        }
+        // Lengths the ad-free lookups already found, for feed episodes stored without one.
+        applicationScope.launch(Dispatchers.IO + SilentHandler) {
+            adFreeSource.feedLengths().forEach { (id, seconds) -> database.fillEpisodeDuration(id, seconds) }
         }
         applicationScope.launch {
             delay(20.seconds)
@@ -1726,6 +1736,7 @@ class MusicService :
                 // Row 258: episode positions and lengths are kept in feed time (see storedPosition).
                 if (currentMetadata?.isEpisode == true && player.duration != C.TIME_UNSET) {
                     previousEpisodeDurationMs = storedDuration(currentMetadata.id, player.duration)
+                    saveEpisodeLength(currentMetadata.id, previousEpisodeDurationMs)
                 }
                 if (currentMetadata?.isEpisode == true && player.isPlaying && player.currentPosition > 0) {
                     previousEpisodePosition = storedPosition(currentMetadata.id, player.currentPosition)
@@ -1837,10 +1848,13 @@ class MusicService :
                 val nonce = com.metrolist.innertubex.extraction.generateClientPlaybackNonce()
                 // Row 258: an episode playing its ad-free upload reports against the upload, the
                 // timeline the watch-time pings describe and the video YouTube then shows progress on.
-                val reportedId = adFreeSource.pinnedSwap(videoId)?.videoId ?: videoId
+                val reported = ReportedVideo(videoId) { adFreeSource.pinnedSwap(it)?.videoId }
                 suspend {
                     withContext(Dispatchers.IO) {
-                        YouTube.registerPlayback(reportedId, nonce) {
+                        val reportedId = reported.id()
+                        failedUploads -= reportedId
+                        val episode = database.songEntity(videoId)?.isEpisode == true
+                        YouTube.registerPlayback(reportedId, nonce, episode = episode) {
                             !dataStore.get(PauseListenHistoryKey, false) &&
                                 account == Triple(YouTube.cookie, YouTube.dataSyncId, YouTube.authUser)
                         }.onFailure { Timber.tag(TAG).w(it, "Playback ping failed for $reportedId") }
@@ -3418,7 +3432,8 @@ class MusicService :
                 playing: Boolean,
                 final: Boolean,
             ): Boolean =
-                withContext(Dispatchers.IO) {
+                // Once the upload failed the feed plays, and its positions are not the upload's.
+                session.videoId !in failedUploads && withContext(Dispatchers.IO) {
                     runCatching {
                         session.sendWatchtime(segments, currentMediaSeconds, realTimeSeconds, playing, final)
                     }.onFailure {
@@ -3440,6 +3455,26 @@ class MusicService :
         scope.launch(Dispatchers.IO + SilentHandler) {
             database.updatePlaybackPosition(episodeId, positionMs)
             Timber.tag(TAG).d("Saved episode position: $episodeId at ${positionMs}ms")
+        }
+    }
+
+    /** The episode whose length was last saved, so the 15 s timer writes it once. */
+    private var lengthSavedFor: String? = null
+
+    /**
+     * Row 252: keeps the length of an episode stored without one (YouTube's lists give none for a
+     * podcast-feed episode), so its progress shows when it is not loaded. Main thread.
+     */
+    private fun saveEpisodeLength(
+        episodeId: String,
+        durationMs: Long,
+    ) {
+        if (durationMs < 1000 || lengthSavedFor == episodeId) return
+        lengthSavedFor = episodeId
+        scope.launch(Dispatchers.IO + SilentHandler) {
+            if (database.fillEpisodeDuration(episodeId, (durationMs / 1000).toInt()) > 0) {
+                Timber.tag(TAG).d("Saved episode length: $episodeId is ${durationMs}ms")
+            }
         }
     }
 
@@ -3496,10 +3531,12 @@ class MusicService :
                 if (player.currentMediaItem?.mediaId != episodeId) return@withContext
                 val merged = EpisodeProgress.percent(youtubePercent, savedPosition, durationMs?.let { (it / 1000).toInt() }, mark)
                 if (EpisodeProgress.isPlayed(merged) || (savedPosition != null && durationMs != null && savedPosition >= durationMs - 5_000L)) {
+                    // A part-way position here outranks YouTube's "Played" (EpisodeProgress), so this is a finished one.
                     Timber.tag(TAG).d("Episode $episodeId already played ($merged%); playing from the start")
                     return@withContext
                 }
-                val youtubeMs = if (youtubePercent != null && durationMs != null) durationMs * youtubePercent / 100 else 0L
+                val youtubeMs =
+                    if (youtubePercent != null && !EpisodeProgress.isPlayed(youtubePercent) && durationMs != null) durationMs * youtubePercent / 100 else 0L
                 val target = maxOf(savedPosition ?: 0L, youtubeMs)
                 if (target > 0) {
                     val seekTo = swap?.toUpload(target) ?: target
@@ -3837,6 +3874,9 @@ class MusicService :
             if (currentMetadata?.isEpisode == true && player.currentPosition > 0) {
                 previousEpisodePosition = storedPosition(currentMetadata.id, player.currentPosition)
                 saveEpisodePosition(currentMetadata.id, previousEpisodePosition)
+                if (player.duration != C.TIME_UNSET) {
+                    saveEpisodeLength(currentMetadata.id, storedDuration(currentMetadata.id, player.duration))
+                }
             }
         }
 
@@ -5206,6 +5246,9 @@ class MusicService :
     /** Row 258: upload cache keys already retried once after a playback error. */
     private val adFreeRetried = ConcurrentHashMap.newKeySet<String>()
 
+    /** Row 252: uploads given up on during the play being reported, by video id. */
+    private val failedUploads = ConcurrentHashMap.newKeySet<String>()
+
     /**
      * Row 258: the upload's stream for [mediaId] when it is a feed episode that plays its ad-free
      * channel upload, or null to resolve [mediaId] as usual. The upload's bytes and stream URL are
@@ -5296,6 +5339,7 @@ class MusicService :
             Timber.tag(TAG).w("Ad-free upload ${swap.videoId} failed for $mediaId; refreshing its stream")
             player.seekTo(index, uploadPosition)
         } else {
+            failedUploads += swap.videoId
             adFreeSource.markFailed(mediaId)
             recordAudioSource(mediaId, null)
             val feedPosition = swap.toFeed(uploadPosition)
@@ -5604,7 +5648,7 @@ class MusicService :
         EpisodeMarks.set(episodeId, EpisodeMarks.State.FINISHED)
         markEpisodeFinished(episodeId, durationMs)
         // After this play's own last watch-time ping.
-        watchedReporter.report(episodeId, watchedIds(episodeId), delayMs = 5_000)
+        watchedReporter.report(episodeId, watchedIds(episodeId), delayMs = 5_000, lengthSeconds = (durationMs / 1000).takeIf { it > 0 })
     }
 
     /** The ids YouTube is told about: the episode his lists have, and its ad-free upload. */
@@ -5730,7 +5774,8 @@ class MusicService :
             Timber.tag("PlayedEpisodes").i("Marked watched: $episodeId (was at ${positionMs}ms, in ${places.size} queue(s))")
             if (inPlayer?.wasCurrent == true) justFinishedEpisodeId = episodeId
             markEpisodeFinished(episodeId, 0L)
-            watchedReporter.report(episodeId, watchedIds(episodeId), delayMs = MARK_WATCHED_UNDO_MS)
+            val length = withContext(Dispatchers.IO) { database.getDuration(episodeId) }?.toLong()?.takeIf { it > 0 }
+            watchedReporter.report(episodeId, watchedIds(episodeId), delayMs = MARK_WATCHED_UNDO_MS, lengthSeconds = length)
             val drop = mapOf(episodeId to "marked watched")
             queueBoard.dropEpisodes(drop, "mark watched")
             dropFromLoadedQueue(drop, "mark watched", evenCurrent = true)

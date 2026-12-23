@@ -81,4 +81,16 @@ object EpisodeResumeHints {
     }
 
     fun youtubePercent(episodeId: String): Int? = youtubePercent[episodeId]
+
+    private val publisherHosted = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /** Whether [episodeId] is a podcast-feed episode, or null if YouTube has not been asked (row 252). */
+    fun isPublisherHosted(episodeId: String): Boolean? = publisherHosted[episodeId]
+
+    fun rememberHosting(
+        episodeId: String,
+        byPublisher: Boolean,
+    ) {
+        if (publisherHosted.put(episodeId, byPublisher) != byPublisher) _version.update { it + 1 }
+    }
 }

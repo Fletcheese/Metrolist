@@ -55,6 +55,19 @@ class YouTubeHistoryReporterTest {
         assertEquals(1, finished)
     }
 
+    /** Row 252: "El Nino" was reported under its feed id because its upload was decided just after it started. */
+    @Test
+    fun `a listen is reported on the upload decided after it started`() {
+        var upload: String? = null
+        val reported = ReportedVideo("feed") { upload }
+        upload = "upload"
+        assertEquals("upload", reported.id())
+        // A retry after the player has moved on, when the upload is no longer pinned.
+        upload = null
+        assertEquals("upload", reported.id())
+        assertEquals("feed", ReportedVideo("feed") { null }.id())
+    }
+
     @Test
     fun `close cancels timers but deferred final stats still apply the threshold`() {
         for ((listenedMs, expected) in listOf(10_000L to emptyList(), 30_000L to listOf("song"))) {

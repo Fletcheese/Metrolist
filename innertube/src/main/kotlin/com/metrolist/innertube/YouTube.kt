@@ -2974,16 +2974,25 @@ object YouTube {
     suspend fun registerPlayback(
         videoId: String,
         clientPlaybackNonce: String,
+        episode: Boolean = false,
+        finishing: Boolean = false,
         isHistoryEnabled: () -> Boolean,
     ) = runCatching {
         innerTube.registerPlayback(
             videoId = videoId,
+            episode = episode,
+            finishing = finishing,
             isHistoryEnabled = isHistoryEnabled,
             cpn = clientPlaybackNonce,
         )
     }.onFailure {
         if (it is CancellationException) throw it
     }
+
+    /** FletchTunes (row 252): see [InnerTube.isPublisherHosted]. */
+    suspend fun isPublisherHosted(videoId: String): Result<Boolean?> =
+        runCatching { innerTube.isPublisherHosted(videoId) }
+            .onFailure { if (it is CancellationException) throw it }
 
     suspend fun publisherAudio(videoId: String) =
         runCatching { innerTube.publisherAudio(videoId) }

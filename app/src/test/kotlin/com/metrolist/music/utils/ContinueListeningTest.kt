@@ -61,10 +61,10 @@ class ContinueListeningTest {
             listOf(
                 // played to its end
                 local("endLocal", 3_600_000L),
-                // locally 10%, but played on YouTube
-                local("endYouTube", 360_000L),
-                // played per the in-memory hint from another list
-                local("endHint", 360_000L),
+                // played on YouTube, and left in its last seconds here
+                local("endYouTube", 3_597_000L),
+                // the same, per the in-memory hint from another list
+                local("endHint", 3_597_000L),
                 local("marked", 360_000L),
                 local("nearlyDone", 3_570_000L),
                 local("half", 1_800_000L),
@@ -78,6 +78,15 @@ class ContinueListeningTest {
             )
         assertEquals(listOf("nearlyDone", "half"), ids(picked))
         assertEquals(listOf(99, 50), picked.map { it.percent })
+    }
+
+    /** Row 252: Lex #507, 16:27 in, which YouTube shows as played. */
+    @Test
+    fun partWayHereStaysThoughYouTubeSaysPlayed() {
+        val rows = listOf(local("507", 987_000L, durationSeconds = 9626), local("noLength", 48_770L, durationSeconds = -1))
+        val picked = ContinueListening.pick(rows, listOf(feed("507", 100, durationSeconds = null), feed("noLength", 100, durationSeconds = null)))
+        assertEquals(listOf("507", "noLength"), ids(picked))
+        assertEquals(listOf(10, 0), picked.map { it.percent })
     }
 
     @Test

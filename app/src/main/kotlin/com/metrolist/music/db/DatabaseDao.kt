@@ -1330,6 +1330,10 @@ interface DatabaseDao {
     @Query("SELECT duration FROM song WHERE id = :songId")
     fun getDuration(songId: String): Int?
 
+    /** FletchTunes (row 252): the length of an episode stored without one. Returns the rows changed. */
+    @Query("UPDATE song SET duration = :seconds WHERE id = :songId AND isEpisode = 1 AND duration <= 0")
+    fun fillEpisodeDuration(songId: String, seconds: Int): Int
+
     @Transaction
     @Query("SELECT * FROM song WHERE isUploaded = 1 ORDER BY dateDownload")
     fun uploadedSongsByCreateDateAsc(): Flow<List<Song>>

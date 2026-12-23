@@ -417,7 +417,7 @@ fun YouTubeSongMenu(
         item { Spacer(modifier = Modifier.height(12.dp)) }
 
         item {
-            val markWatched = markWatchedMenuItem(song.id, song.isEpisode, onDismiss, song.playbackProgressPercent)
+            val markWatched = markWatchedMenuItem(song.id, song.isEpisode, onDismiss)
             Material3MenuGroup(
                 items = buildList {
                     markWatched?.let { add(it) }

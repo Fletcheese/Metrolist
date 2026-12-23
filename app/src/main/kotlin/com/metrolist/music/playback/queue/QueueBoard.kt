@@ -693,11 +693,61 @@ class QueueBoard @Inject constructor(
         return played
     }
 
+    /**
+     * Of [songIds], the episodes that may be taken out of the queues, with why. Stricter than
+     * [playedEpisodes], because a removal reaches every device and this one may have no position for
+     * an episode that is part-way on another. Where only YouTube says "Played", it is believed for a
+     * video YouTube holds, never for a podcast-feed episode (older builds had YouTube show those as
+     * played after half a minute), nor while it is not known which it is.
+     */
+    private suspend fun playedForRemoval(songIds: Collection<String>): Map<String, String> {
+        val played = playedEpisodes(songIds)
+        return played - keptDespiteYouTube(played.keys).keys
+    }
+
+    /** Of [episodeIds], those only YouTube says are played and that stay in the queues, with why. */
+    private suspend fun keptDespiteYouTube(episodeIds: Collection<String>): Map<String, String> {
+        val rows = episodeIds.distinct().chunked(QUERY_IDS).flatMap { databaseDao.episodePositions(it).first() }.associateBy { it.id }
+        val kept = LinkedHashMap<String, String>()
+        for (id in episodeIds.distinct()) {
+            if (!EpisodeProgress.isPlayed(EpisodeResumeHints.youtubePercent(id))) continue
+            val row = rows[id]
+            val mark = EpisodeMarks.state(id)
+            val startedHere = (row?.playbackPosition ?: 0L) >= EpisodeProgress.MIN_SAVED_POSITION_MS
+            kept[id] = when {
+                mark == EpisodeMarks.State.FINISHED -> continue
+                mark == EpisodeMarks.State.KEPT -> "started or queued again since"
+                EpisodeProgress.isPartWay(row?.playbackPosition, row?.duration) -> "part-way here, at ${row?.playbackPosition?.div(1000)} s"
+                startedHere -> continue // At its end here too.
+                EpisodeResumeHints.isPublisherHosted(id) == false -> continue
+                EpisodeResumeHints.isPublisherHosted(id) == true -> "a podcast-feed episode, which YouTube can show as played too early"
+                else -> HOST_UNKNOWN
+            }
+        }
+        return kept
+    }
+
+    /** The queued episodes YouTube shows as played that stay all the same, and why. Changes nothing. */
+    suspend fun keptInQueues(): List<PlayedInQueue> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            queueDao.allQueuesOnce().filter { !it.archived }.flatMap { queue ->
+                val songIds = queueDao.getSongMapsOnce(queue.id).map { it.songId }.distinct()
+                val episodes = songIds.chunked(QUERY_IDS).flatMap { databaseDao.episodeIds(it) }
+                keptDespiteYouTube(episodes).map { (id, reason) ->
+                    PlayedInQueue(queue.id, queue.title, id, databaseDao.song(id).first()?.song?.title ?: id, reason, id == loadedSongId)
+                }
+            }
+        }
+    }
+
+    /** The queued episodes whose removal waits on knowing whether YouTube or a publisher holds them. */
+    suspend fun hostUnknown(): List<String> = keptInQueues().filter { it.reason == HOST_UNKNOWN }.map { it.episodeId }.distinct()
+
     /** Every played episode in a queue that is not archived: what [sweepPlayed] takes out. Changes nothing. */
     suspend fun playedInQueues(): List<PlayedInQueue> = withContext(Dispatchers.IO) {
         mutex.withLock {
             queueDao.allQueuesOnce().filter { !it.archived }.flatMap { queue ->
-                playedEpisodes(queueDao.getSongMapsOnce(queue.id).map { it.songId }).map { (id, reason) ->
+                playedForRemoval(queueDao.getSongMapsOnce(queue.id).map { it.songId }).map { (id, reason) ->
                     PlayedInQueue(queue.id, queue.title, id, databaseDao.song(id).first()?.song?.title ?: id, reason, id == loadedSongId)
                 }
             }
@@ -724,7 +774,7 @@ class QueueBoard @Inject constructor(
         mutex.withLock {
             for (queue in queueDao.allQueuesOnce()) {
                 if (queue.archived || awaitingReload(queue.id)) continue
-                val played = playedEpisodes(queueDao.getSongMapsOnce(queue.id).map { it.songId }) - setOfNotNull(loadedSongId)
+                val played = playedForRemoval(queueDao.getSongMapsOnce(queue.id).map { it.songId }) - setOfNotNull(loadedSongId)
                 if (played.isEmpty()) continue
                 if (isLoadedInPlayer(queue.id)) _loadedDrops.tryEmit(played) else dropLocked(queue, played, trigger)
             }
@@ -816,7 +866,7 @@ class QueueBoard @Inject constructor(
         after: List<String>,
     ) {
         val gone = removedPositions(before, after)?.mapTo(LinkedHashSet()) { before[it] } ?: return
-        if (playedEpisodes(gone).size != gone.size) return
+        if (playedForRemoval(gone).size != gone.size) return
         val reduced = withoutEpisodes(before, beforeOrder, 0, gone) ?: return
         val shuffled = queueDao.getQueueOnce(id)?.shuffled == true
         if (reduced.songIds != after || shuffled != wasShuffled) return
@@ -936,9 +986,18 @@ class QueueBoard @Inject constructor(
         }
     }
 
-    private fun droppable(ids: Collection<String>): Map<String, String> =
-        ids.filter { it != loadedSongId && EpisodeMarks.state(it) != EpisodeMarks.State.KEPT }
-            .associateWith { "played, says another device" }
+    private suspend fun droppable(ids: Collection<String>): Map<String, String> {
+        val rows = databaseDao.episodePositions(ids.take(QUERY_IDS)).first().associateBy { it.id }
+        return ids
+            .filter { id ->
+                val row = rows[id]
+                when (EpisodeMarks.state(id).takeIf { id != loadedSongId } ?: EpisodeMarks.State.KEPT.takeIf { id == loadedSongId }) {
+                    EpisodeMarks.State.KEPT -> false
+                    EpisodeMarks.State.FINISHED -> true
+                    else -> !EpisodeProgress.isPartWay(row?.playbackPosition, row?.duration)
+                }
+            }.associateWith { "played, says another device" }
+    }
 
     /**
      * If all that changed here in queue [id] since the last sync is played episodes taken out: those
@@ -1034,7 +1093,7 @@ class QueueBoard @Inject constructor(
         return applied
     }
 
-    private suspend fun finishedEpisodes(songIds: List<String>): Set<String> = playedEpisodes(songIds).keys
+    private suspend fun finishedEpisodes(songIds: List<String>): Set<String> = playedForRemoval(songIds).keys
 
     /** Most recently played, still-active queue + its songs. Used to restore on cold start. */
     suspend fun mostRecentQueue(): Pair<QueueEntity, List<MediaMetadata>>? = withContext(Dispatchers.IO) {
@@ -1364,5 +1423,7 @@ class QueueBoard @Inject constructor(
 
         /** Every removal of a played episode (episode, queue, reason) is logged under this tag. */
         const val PLAYED_TAG = "PlayedEpisodes"
+
+        const val HOST_UNKNOWN = "not known yet whether it is a podcast-feed episode"
     }
 }

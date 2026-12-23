@@ -59,6 +59,9 @@ class PlayedEpisodesDebugReceiver : BroadcastReceiver() {
                 played.forEach {
                     Log.i(TAG, "  ${it.episodeId} \"${it.episodeTitle}\" in \"${it.queueTitle}\": ${it.reason}${if (it.loaded) " (loaded now: stays until playback moves on)" else ""}")
                 }
+                val kept = queueBoard.keptInQueues()
+                Log.i(TAG, "${kept.size} episode(s) in queues that YouTube shows as played stay")
+                kept.forEach { Log.i(TAG, "  stays: ${it.episodeId} \"${it.episodeTitle}\" in \"${it.queueTitle}\": ${it.reason}") }
                 watchedReporter.pending().forEach { Log.i(TAG, "  to report: ${it.videoId} for ${it.episodeId}, ${it.failures} failure(s)") }
                 if (intent.getBooleanExtra("release", false)) {
                     queueBoard.releaseSweep()

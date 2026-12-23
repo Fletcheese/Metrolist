@@ -7,6 +7,7 @@ package com.metrolist.music.utils
 
 import com.metrolist.music.db.entities.EpisodePosition
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.queue.PodcastQueue
 
 /**
  * FletchTunes: how far a podcast episode has been listened to, merging YouTube's own
@@ -17,6 +18,11 @@ import com.metrolist.music.models.MediaMetadata
  * Continue listening, the queues, voice and resuming. An episode is played when YouTube shows it
  * played (its progress is then 100), when it played to its end here, or when it was marked watched
  * ([EpisodeMarks]). However far along it is otherwise, it is part-played and stays.
+ *
+ * YouTube's "Played" does not count while the position saved here is part-way: older builds made
+ * YouTube show podcast-feed episodes as played after half a minute, and an episode he is part-way
+ * through is one he wants to finish. Taking an episode out of the queues needs more still, see
+ * QueueBoard.playedForRemoval.
  */
 object EpisodeProgress {
     /** What YouTube reports for an episode it labels "Played", and what a finished one here reads as. */
@@ -41,7 +47,8 @@ object EpisodeProgress {
     ): Int? {
         if (mark == EpisodeMarks.State.FINISHED) return PLAYED_PERCENT
         val local = localPercent(localPositionMs, durationSeconds)
-        val youtube = youtubePercent?.coerceIn(0, PLAYED_PERCENT)
+        val youtube =
+            youtubePercent?.coerceIn(0, PLAYED_PERCENT)?.takeUnless { isPlayed(it) && isPartWay(localPositionMs, durationSeconds) }
         if (mark == EpisodeMarks.State.KEPT) {
             // Being listened to again: YouTube's "Played" is from the last time.
             return listOfNotNull(youtube?.takeIf { it < PLAYED_PERCENT }, local?.coerceAtMost(MAX_UNPLAYED)).maxOrNull()
@@ -50,6 +57,19 @@ object EpisodeProgress {
     }
 
     fun isPlayed(percent: Int?): Boolean = percent != null && percent >= PLAYED_PERCENT
+
+    /**
+     * Whether the position saved here says he is part-way: started, and not in the last few
+     * seconds. With no length to compare it to, any saved position does.
+     */
+    fun isPartWay(
+        positionMs: Long?,
+        durationSeconds: Int?,
+    ): Boolean {
+        if (positionMs == null || positionMs < MIN_SAVED_POSITION_MS) return false
+        if (durationSeconds == null || durationSeconds <= 0) return true
+        return positionMs < durationSeconds * 1000L - PodcastQueue.FINISHED_REMAINING_MS
+    }
 
     /** How much of the artwork reads as played, 0 to 1; a played episode is wholly marked. */
     fun fraction(percent: Int?): Float =
