@@ -45,11 +45,14 @@ import androidx.navigation.NavController
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
+import com.metrolist.music.constants.AndroidAutoMyMusicPlaylistKey
 import com.metrolist.music.constants.AndroidAutoSearchLocalLimitKey
 import com.metrolist.music.constants.AndroidAutoSectionsOrderKey
 import com.metrolist.music.constants.AndroidAutoTargetPlaylistKey
 import com.metrolist.music.constants.AndroidAutoYouTubePlaylistsKey
 import com.metrolist.music.constants.MediaSessionConstants
+import com.metrolist.music.constants.PlaylistSortType
+import com.metrolist.music.playback.MyMusic
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.Material3SettingsGroup
 import com.metrolist.music.ui.component.Material3SettingsItem
@@ -124,6 +127,15 @@ fun AndroidAutoSettings(
         database.playlistsByCreateDateAsc().map { list -> list.map { it.playlist } }
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
+    // Row 81: the same list and rule the car uses.
+    val playlistsByName by remember {
+        database.playlists(PlaylistSortType.NAME, descending = false).map { list -> list.map { it.playlist } }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val (myMusicPlaylist, onMyMusicPlaylistChange) = rememberPreference(
+        key = AndroidAutoMyMusicPlaylistKey,
+        defaultValue = ""
+    )
+
     val (youtubePlaylistsEnabled, onYoutubePlaylistsChange) = rememberPreference(
         key = AndroidAutoYouTubePlaylistsKey,
         defaultValue = false
@@ -159,6 +171,13 @@ fun AndroidAutoSettings(
             onSectionsChange(serializeSections(sections))
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         }
+    }
+
+    val myMusicLabel: @Composable (String) -> String = { id ->
+        playlistsByName.find { it.id == id }?.name
+            ?: MyMusic.choose(playlistsByName, null, { it.id }, { it.name })
+                ?.let { stringResource(R.string.android_auto_my_music_default, it.name) }
+            ?: stringResource(R.string.android_auto_my_music_none, MyMusic.DEFAULT_NAME)
     }
 
     val playlistOptions = listOf(MediaSessionConstants.TARGET_PLAYLIST_AUTO) +
@@ -263,49 +282,48 @@ fun AndroidAutoSettings(
 
         Spacer(Modifier.height(27.dp))
 
+        // FletchTunes (row 81): the playlist behind My music
+        var showMyMusicDialog by remember { mutableStateOf(false) }
+
+        if (showMyMusicDialog) {
+            PlaylistChoiceDialog(
+                title = stringResource(R.string.my_music),
+                options = listOf("") + playlistsByName.map { it.id },
+                selected = myMusicPlaylist.takeIf { id -> playlistsByName.any { it.id == id } }.orEmpty(),
+                label = myMusicLabel,
+                onChoose = onMyMusicPlaylistChange,
+                onDismiss = { showMyMusicDialog = false },
+            )
+        }
+
+        Material3SettingsGroup(
+            title = stringResource(R.string.my_music),
+            items = listOf(
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.queue_music),
+                    title = { Text(myMusicLabel(myMusicPlaylist)) },
+                    description = { Text(stringResource(R.string.android_auto_my_music_desc)) },
+                    onClick = { showMyMusicDialog = true }
+                )
+            )
+        )
+
+        Spacer(Modifier.height(27.dp))
+
         // Quick-add destination playlist
         var showTargetPlaylistDialog by remember { mutableStateOf(false) }
 
         if (showTargetPlaylistDialog) {
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { showTargetPlaylistDialog = false },
-                title = { Text(stringResource(R.string.android_auto_target_playlist)) },
-                text = {
-                    androidx.compose.foundation.lazy.LazyColumn {
-                        items(playlistOptions) { value ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        showTargetPlaylistDialog = false
-                                        onTargetPlaylistChange(value)
-                                    }
-                                    .padding(vertical = 12.dp),
-                            ) {
-                                androidx.compose.material3.RadioButton(
-                                    selected = value == targetPlaylist,
-                                    onClick = null,
-                                )
-                                Text(
-                                    text = playlistLabels(value),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier.padding(start = 16.dp),
-                                )
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    androidx.compose.material3.TextButton(
-                        onClick = { showTargetPlaylistDialog = false }
-                    ) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                }
+            PlaylistChoiceDialog(
+                title = stringResource(R.string.android_auto_target_playlist),
+                options = playlistOptions,
+                selected = targetPlaylist,
+                label = playlistLabels,
+                onChoose = onTargetPlaylistChange,
+                onDismiss = { showTargetPlaylistDialog = false },
             )
         }
-        
+
         Material3SettingsGroup(
             title = stringResource(R.string.android_auto_target_playlist),
             items = listOf(
@@ -402,5 +420,51 @@ fun AndroidAutoSettings(
                 )
             }
         },
+    )
+}
+
+@Composable
+private fun PlaylistChoiceDialog(
+    title: String,
+    options: List<String>,
+    selected: String,
+    label: @Composable (String) -> String,
+    onChoose: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            LazyColumn {
+                items(options) { value ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onDismiss()
+                                onChoose(value)
+                            }
+                            .padding(vertical = 12.dp),
+                    ) {
+                        androidx.compose.material3.RadioButton(
+                            selected = value == selected,
+                            onClick = null,
+                        )
+                        Text(
+                            text = label(value),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 16.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        }
     )
 }

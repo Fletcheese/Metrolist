@@ -36,18 +36,22 @@ import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.filterExplicit
 import com.metrolist.innertube.models.filterVideoSongs
 import com.metrolist.music.R
+import com.metrolist.music.constants.AndroidAutoMyMusicPlaylistKey
 import com.metrolist.music.constants.AndroidAutoSearchLocalLimitKey
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.MediaSessionConstants
+import com.metrolist.music.constants.PlaylistSortType
 import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toggleRepeatMode
 import com.metrolist.music.playback.queue.PlaylistLink
+import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.models.toMediaMetadata
@@ -60,7 +64,7 @@ import com.metrolist.music.utils.reportException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -94,9 +98,26 @@ constructor(
     val database: MusicDatabase,
     val downloadUtil: DownloadUtil,
     val queueBoard: QueueBoard,
+    private val playlistQueues: PlaylistQueues,
 ) : MediaLibrarySession.Callback {
-    private val scope = CoroutineScope(Dispatchers.Main) + Job()
+    // FletchTunes (row 81): a supervisor, because a request can fail on purpose (HandledByService).
+    // With a plain Job the first such request cancelled the scope, and every later one with it.
+    private val scope = CoroutineScope(Dispatchers.Main) + SupervisorJob()
     lateinit var service: MusicService
+
+    // What a playlist start asks of the service, on the main thread. Tests stand in for it.
+    internal var resumeLinked: suspend (PlaylistLink, Queue, Boolean, MediaItem?) -> Boolean =
+        { link, queue, shuffle, tapped -> service.resumeLinkedPlaylist(link, queue, shuffle, tapped) }
+    internal var prepareQueue: (Queue, String?, List<MediaItem>, Boolean, List<MediaItem>) -> Unit =
+        { queue, title, items, shuffle, suggestions -> service.prepareSessionQueue(queue, title, items, shuffle, suggestions) }
+    internal var playLoaded: suspend () -> Unit = {
+        if (service.player.mediaItemCount > 0) {
+            service.player.play()
+        } else {
+            queueBoard.mostRecentQueue()?.first?.id?.let { resumeBoardQueue(it) }
+        }
+    }
+
     var toggleLike: () -> Unit = {}
     var toggleStartRadio: () -> Unit = {}
     var toggleLibrary: () -> Unit = {}
@@ -382,7 +403,7 @@ constructor(
                         }
                     }
 
-                    AA_QUEUES -> queueBoard.activeQueues.first().map { queue ->
+                    AA_QUEUES -> listOfNotNull(myMusicItem()) + queueBoard.activeQueues.first().map { queue ->
                         val artwork = queue.currentSongId?.let { database.song(it).first()?.song?.thumbnailUrl?.toUri() }
                         MediaItem.Builder()
                             .setMediaId("$AA_QUEUES/${queue.id}")
@@ -557,64 +578,92 @@ constructor(
         }
     }
 
+    /**
+     * My music, then the library's playlists by name, each playing with one tap (row 81), then the
+     * Discover group, Discover Mix, Liked songs and Downloaded songs, which open.
+     */
     private suspend fun loadPlaylistContainers(request: AndroidAutoPageRequest): List<MediaItem> {
-        val builtInItems =
-            if (request.offset < PLAYLIST_BUILT_IN_COUNT && request.limit > 0) {
-                val likedSongCount = database.likedSongsCount().first()
-                val downloadedSongCount = downloadUtil.downloads.value.size
-                listOf(
-                    browsableMediaItem(
-                        AA_DISCOVER,
-                        context.getString(R.string.discover_group),
-                        context.getString(R.string.discover_group_count, DiscoverGenres.ROWS.size),
-                        drawableUri(R.drawable.explore_outlined),
-                        MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
-                    ),
-                    browsableMediaItem(
-                        AA_DISCOVER_MIX,
-                        context.getString(R.string.discover_mix),
-                        null,
-                        drawableUri(R.drawable.explore_outlined),
-                        MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    ),
-                    browsableMediaItem(
-                        "${MusicService.PLAYLIST}/${PlaylistEntity.LIKED_PLAYLIST_ID}",
-                        context.getString(R.string.liked_songs),
-                        context.resources.getQuantityString(R.plurals.n_song, likedSongCount, likedSongCount),
-                        drawableUri(R.drawable.favorite),
-                        MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    ),
-                    browsableMediaItem(
-                        "${MusicService.PLAYLIST}/${PlaylistEntity.DOWNLOADED_PLAYLIST_ID}",
-                        context.getString(R.string.downloaded_songs),
-                        context.resources.getQuantityString(
-                            R.plurals.n_song,
-                            downloadedSongCount,
-                            downloadedSongCount,
-                        ),
-                        drawableUri(R.drawable.download),
-                        MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    ),
-                ).drop(request.offset).take(request.limit)
-            } else {
-                emptyList()
-            }
-        val playlistRequest = request.afterLeadingItems(PLAYLIST_BUILT_IN_COUNT)
-        val playlists =
-            if (playlistRequest.limit == 0) {
-                emptyList()
-            } else {
-                database.playlistsByCreateDateAsc(playlistRequest.limit, playlistRequest.offset)
-            }
-        return builtInItems + playlists.map { playlist ->
-            browsableMediaItem(
-                "${MusicService.PLAYLIST}/${playlist.id}",
+        val likedSongCount = database.likedSongsCount().first()
+        val downloadedSongCount = downloadUtil.downloads.value.size
+        val playlists = database.playlists(PlaylistSortType.NAME, descending = false).first().map { playlist ->
+            playableListItem(
+                playlistMediaId(playlist.id),
                 playlist.playlist.name,
                 context.resources.getQuantityString(R.plurals.n_song, playlist.songCount, playlist.songCount),
                 playlist.thumbnails.firstOrNull()?.toUri(),
-                MediaMetadata.MEDIA_TYPE_PLAYLIST,
             )
         }
+        val builtInItems = listOf(
+            browsableMediaItem(
+                AA_DISCOVER,
+                context.getString(R.string.discover_group),
+                context.getString(R.string.discover_group_count, DiscoverGenres.ROWS.size),
+                drawableUri(R.drawable.explore_outlined),
+                MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+            ),
+            browsableMediaItem(
+                AA_DISCOVER_MIX,
+                context.getString(R.string.discover_mix),
+                null,
+                drawableUri(R.drawable.explore_outlined),
+                MediaMetadata.MEDIA_TYPE_PLAYLIST,
+            ),
+            browsableMediaItem(
+                "${MusicService.PLAYLIST}/${PlaylistEntity.LIKED_PLAYLIST_ID}",
+                context.getString(R.string.liked_songs),
+                context.resources.getQuantityString(R.plurals.n_song, likedSongCount, likedSongCount),
+                drawableUri(R.drawable.favorite),
+                MediaMetadata.MEDIA_TYPE_PLAYLIST,
+            ),
+            browsableMediaItem(
+                "${MusicService.PLAYLIST}/${PlaylistEntity.DOWNLOADED_PLAYLIST_ID}",
+                context.getString(R.string.downloaded_songs),
+                context.resources.getQuantityString(
+                    R.plurals.n_song,
+                    downloadedSongCount,
+                    downloadedSongCount,
+                ),
+                drawableUri(R.drawable.download),
+                MediaMetadata.MEDIA_TYPE_PLAYLIST,
+            ),
+        )
+        return (listOfNotNull(myMusicItem()) + playlists + builtInItems).drop(request.offset).take(request.limit)
+    }
+
+    /** The playlist behind My music, or null if there is none (then the car does not show the item). */
+    private suspend fun myMusicPlaylist(): Playlist? =
+        MyMusic.choose(
+            database.playlists(PlaylistSortType.NAME, descending = false).first(),
+            context.dataStore.get(AndroidAutoMyMusicPlaylistKey),
+            { it.id },
+            { it.playlist.name },
+        )
+
+    private suspend fun myMusicItem(): MediaItem? =
+        myMusicPlaylist()?.let { playlist ->
+            playableListItem(
+                MyMusic.MEDIA_ID,
+                context.getString(R.string.my_music),
+                playlist.playlist.name,
+                playlist.thumbnails.firstOrNull()?.toUri() ?: drawableUri(R.drawable.queue_music),
+            )
+        }
+
+    /**
+     * Plays My music: on in its playlist's queue where it was ([shuffle] only if asked for), or as
+     * a new shuffled queue. With no such playlist, what is loaded plays on.
+     */
+    private suspend fun playMyMusic(shuffle: Boolean = false): MediaItemsWithStartPosition {
+        val playlist = myMusicPlaylist()?.playlist
+        if (playlist == null) {
+            withContext(Dispatchers.Main) { playLoaded() }
+            throw HandledByService()
+        }
+        val items = database.playlistSongs(playlist.id).first().map { it.song.toMediaItem() }
+        val link = PlaylistLink.of(playlist)
+        val queue = ListQueue(title = link.title, items = items, sourceKey = link.key)
+        carryOnPlaylist(link, queue, shuffle)
+        return sessionQueue(queue, items, items.indices.randomOrNull() ?: 0, C.TIME_UNSET, shuffle = true)
     }
 
     private suspend fun loadPlaylistChildren(
@@ -795,7 +844,12 @@ constructor(
         startIndex: Int,
         startPositionMs: Long,
     ): ListenableFuture<MediaItemsWithStartPosition> =
-        scope.future(Dispatchers.IO) { resolveMediaItems(mediaItems, startIndex, startPositionMs) }
+        scope.future(Dispatchers.IO) {
+            resolveMediaItems(mediaItems, startIndex, startPositionMs).also {
+                // Media3 would put an empty list in the player, wiping what is loaded (row 81).
+                if (it.mediaItems.isEmpty() && mediaItems.isNotEmpty()) throw NothingToPlay()
+            }
+        }
 
     /**
      * FletchTunes: the phone's MEDIA_PLAY_FROM_SEARCH intent (MainActivity) goes through the same
@@ -817,11 +871,7 @@ constructor(
     private suspend fun playFromVoiceSearchNow(query: String, extras: Map<String, String?>) {
         run {
             if (query.isBlank()) {
-                if (service.player.mediaItemCount > 0) {
-                    service.player.play()
-                } else {
-                    queueBoard.mostRecentQueue()?.first?.id?.let { resumeBoardQueue(it) }
-                }
+                playLoaded()
                 return
             }
             val request = MediaItem.Builder()
@@ -853,18 +903,20 @@ constructor(
         startPositionMs: Long,
     ): MediaItemsWithStartPosition {
             val defaultResult = MediaItemsWithStartPosition(emptyList(), startIndex, startPositionMs)
-            val voiceQuery = mediaItems.firstOrNull()?.requestMetadata?.searchQuery
+            val voiceQuery = mediaItems.firstOrNull()?.voiceQuery()
             val voiceExtras = mediaItems.firstOrNull()?.requestMetadata?.extras?.let { bundle ->
                 bundle.keySet().associateWith { key -> bundle.getString(key) }
             }.orEmpty()
 
-            val path = if (!voiceQuery.isNullOrBlank()) {
+            val path = if (voiceQuery != null) {
                 listOf(MusicService.SEARCH, voiceQuery, "")
             } else {
                 mediaItems.firstOrNull()?.mediaId?.split("/")
             } ?: return defaultResult
 
             return when (path.firstOrNull()) {
+                MyMusic.MEDIA_ID -> playMyMusic()
+
                 AA_QUEUES -> {
                     val queueId = path.getOrNull(1) ?: return defaultResult
                     if (!resumeBoardQueue(queueId)) return defaultResult
@@ -953,7 +1005,7 @@ constructor(
 
                     val items = songs.map { it.toMediaItem() }
                     val link =
-                        service.playlistQueues.linkFor(
+                        playlistQueues.linkFor(
                             playlistId,
                             when (playlistId) {
                                 PlaylistEntity.LIKED_PLAYLIST_ID -> context.getString(R.string.liked)
@@ -1020,17 +1072,19 @@ constructor(
                     val songId = path.getOrNull(2) ?: return defaultResult
                     val spokenQuery = path.getOrNull(1) ?: return defaultResult
 
-                    val isVoiceSearch = songId.isBlank() && spokenQuery.isNotBlank()
+                    val isVoiceSearch = songId.isBlank()
                     var searchQuery = spokenQuery
 
                     if (isVoiceSearch) {
                         // FletchTunes: a playlist, artist or album named by voice plays that
                         // collection; anything else is a song search.
                         val voice = VoiceQuery.parse(spokenQuery, voiceExtras)
+                        if (voice.kind == VoiceQuery.Kind.MY_MUSIC) return playMyMusic(voice.shuffle)
                         voiceCollection(voice, startPositionMs)?.let { return it }
                         // A show or an episode plays in the Podcasts queue (returns only if none was found).
                         voicePodcast(voice)
                         searchQuery = voice.name.ifBlank { spokenQuery }
+                        if (searchQuery.isBlank()) return defaultResult
                     }
 
                     val searchResults = mutableListOf<Song>()
@@ -1228,7 +1282,7 @@ constructor(
      * [tapped], goes on in the playlist's queue, as in the app. Returns, doing nothing, if it has none.
      */
     private suspend fun carryOnPlaylist(link: PlaylistLink, queue: Queue, shuffle: Boolean = false, tapped: MediaItem? = null) {
-        val resumed = withContext(Dispatchers.Main) { service.resumeLinkedPlaylist(link, queue, shuffle, tapped) }
+        val resumed = withContext(Dispatchers.Main) { resumeLinked(link, queue, shuffle, tapped) }
         if (resumed) throw HandledByService()
     }
 
@@ -1315,9 +1369,8 @@ constructor(
         title: String? = (queue as? ListQueue)?.title,
         suggestions: List<MediaItem> = emptyList(),
     ): MediaSession.MediaItemsWithStartPosition {
-        withContext(Dispatchers.Main) {
-            service.prepareSessionQueue(queue, title, items, shuffle, suggestions)
-        }
+        // With nothing to play, the queue that is loaded stays (see onSetMediaItems).
+        if (items.isNotEmpty()) withContext(Dispatchers.Main) { prepareQueue(queue, title, items, shuffle, suggestions) }
         return MediaSession.MediaItemsWithStartPosition(items, startIndex, startPositionMs)
     }
 
@@ -1347,6 +1400,21 @@ constructor(
         .appendPath(context.resources.getResourceTypeName(id))
         .appendPath(context.resources.getResourceEntryName(id))
         .build()
+
+    /** A queue or playlist in the car that plays with one tap. */
+    private fun playableListItem(id: String, title: String, subtitle: String?, artworkUri: Uri?) =
+        MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .setArtworkUri(artworkUri)
+                    .setIsPlayable(true)
+                    .setIsBrowsable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                    .build(),
+            ).build()
 
     private fun browsableMediaItem(
         id: String,
@@ -1406,8 +1474,18 @@ internal const val AA_DISCOVER_PLAY = "discover_play"
 
 internal fun discoverRowMediaId(rowId: String) = "$AA_DISCOVER_PLAY/$rowId"
 
-/** The Discover group, Discover Mix, Liked songs and Downloaded songs lead the Playlists list. */
-internal const val PLAYLIST_BUILT_IN_COUNT = 4
+/** A playlist played with one tap: the empty song id means "from where its queue was" (row 260). */
+internal fun playlistMediaId(playlistId: String) = "${MusicService.PLAYLIST}/$playlistId/"
+
+/**
+ * What a voice request says, "" for one that names nothing ("play some music" in the car has a
+ * blank query and no media id), or null for anything that is not a voice request.
+ */
+internal fun MediaItem.voiceQuery(): String? {
+    val query = requestMetadata.searchQuery?.takeIf { it.isNotBlank() }
+    val namesNothing = mediaId.isEmpty() && localConfiguration == null && requestMetadata.mediaUri == null
+    return query ?: if (namesNothing) "" else null
+}
 
 /** How long a "play" with nothing loaded waits for MusicService's own queue restore. */
 private const val RESTORE_WAIT_MS = 3_000L
@@ -1419,6 +1497,9 @@ private const val RESTORE_WAIT_MS = 3_000L
  * and a failed onPlaybackResumption just presses play.
  */
 internal class HandledByService : Exception("Playback started by MusicService")
+
+/** Thrown from onSetMediaItems when a request finds no songs, so that the player keeps what it has (row 81). */
+internal class NothingToPlay : Exception("Nothing found to play")
 
 /** The root sections the car shows, in order. Liked songs when every section is switched off. */
 internal fun androidAutoRootSections(raw: String): List<AndroidAutoSection> =

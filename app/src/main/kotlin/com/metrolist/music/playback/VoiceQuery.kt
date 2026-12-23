@@ -19,9 +19,10 @@ data class VoiceQuery(
 ) {
     /**
      * PODCAST names a show (its newest unfinished episode plays), EPISODE names one episode; both
-     * play in the pinned Podcasts queue (FletchTunes 2026-12-13, design question 5).
+     * play in the pinned Podcasts queue (FletchTunes 2026-12-13, design question 5). MY_MUSIC names
+     * nothing in particular ("my music", "some music", a blank query): see [MyMusic].
      */
-    enum class Kind { ANY, PLAYLIST, ARTIST, ALBUM, SONG, PODCAST, EPISODE }
+    enum class Kind { ANY, PLAYLIST, ARTIST, ALBUM, SONG, PODCAST, EPISODE, MY_MUSIC }
 
     companion object {
         const val EXTRA_FOCUS = "android.intent.extra.focus"
@@ -82,6 +83,11 @@ data class VoiceQuery(
                 podcastQuery(cleaned)?.let { return it }
                 extra(EXTRA_TITLE)?.let { return VoiceQuery(Kind.EPISODE, it) }
                 return VoiceQuery(Kind.PODCAST, extra(EXTRA_ALBUM) ?: extra(EXTRA_ARTIST) ?: cleaned)
+            }
+            // An extra that names something else ("music" by Madonna) makes it a real title.
+            val named = listOf(EXTRA_PLAYLIST, EXTRA_ARTIST, EXTRA_ALBUM, EXTRA_TITLE).mapNotNull(::extra)
+            if ((cleaned.isEmpty() || MyMusic.isRequest(cleaned)) && named.all(MyMusic::isRequest)) {
+                return VoiceQuery(Kind.MY_MUSIC, cleaned)
             }
             when (focus) {
                 FOCUS_PLAYLIST -> return VoiceQuery(Kind.PLAYLIST, extra(EXTRA_PLAYLIST) ?: playlistName(cleaned))

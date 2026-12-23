@@ -929,6 +929,10 @@
     <string name="android_auto_target_playlist">Quick-add destination</string>
     <string name="android_auto_target_playlist_auto">Not set</string>
     <string name="android_auto_target_playlist_not_set">No playlist selected. Choose one in Android Auto settings</string>
+    <string name="my_music">My music</string>
+    <string name="android_auto_my_music_desc">The first item in the car, and what \"play my music\" plays. It goes on in the playlist\'s queue, or starts it shuffled</string>
+    <string name="android_auto_my_music_default">Automatic (%1$s)</string>
+    <string name="android_auto_my_music_none">Automatic (no playlist called \"%1$s\")</string>
     <string name="android_auto_search_options">Search options</string>
     <string name="android_auto_search_local_songs_limit">Songs search limit</string>
     <string name="android_auto_search_local_songs_limit_desc">Limit the number of local songs shown in the search results. It is recommended to not set unlimited to prevent memory crashes</string>

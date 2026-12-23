@@ -102,6 +102,30 @@ class VoiceQueryTest {
     }
 
     @Test
+    fun `a request that names nothing is My music`() {
+        listOf("", "  ", "my music", "play my music on FletchTunes", "play some music", "play my songs", "play songs I like")
+            .forEach { assertEquals(it, Kind.MY_MUSIC, VoiceQuery.parse(it).kind) }
+        val audio = mapOf(VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/audio", VoiceQuery.EXTRA_TITLE to "my music")
+        assertEquals(Kind.MY_MUSIC, VoiceQuery.parse("my music", audio).kind)
+        val playlist = mapOf(VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/playlist", VoiceQuery.EXTRA_PLAYLIST to "songs I like")
+        assertEquals(Kind.MY_MUSIC, VoiceQuery.parse("songs I like playlist", playlist).kind)
+        assertTrue(VoiceQuery.parse("shuffle my music").shuffle)
+    }
+
+    @Test
+    fun `extras that name something keep the request specific`() {
+        val song = mapOf(
+            VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/audio",
+            VoiceQuery.EXTRA_TITLE to "Music",
+            VoiceQuery.EXTRA_ARTIST to "Madonna",
+        )
+        assertEquals(VoiceQuery(Kind.SONG, "music"), VoiceQuery.parse("play music", song))
+        val show = mapOf(VoiceQuery.EXTRA_GENRE to "podcast", VoiceQuery.EXTRA_ALBUM to "Hard Fork")
+        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("", show))
+        assertEquals(Kind.PODCAST, VoiceQuery.parse("", mapOf(VoiceQuery.EXTRA_GENRE to "podcast")).kind)
+    }
+
+    @Test
     fun `anything else is an open query`() {
         assertEquals(VoiceQuery(Kind.ANY, "Hello by Adele"), VoiceQuery.parse("play Hello by Adele"))
     }

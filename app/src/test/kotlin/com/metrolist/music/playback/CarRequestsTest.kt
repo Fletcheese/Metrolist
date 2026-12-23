@@ -6,24 +6,38 @@
 package com.metrolist.music.playback
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Resources
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.offline.Download
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
+import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.util.concurrent.ListenableFuture
+import com.metrolist.music.constants.AndroidAutoMyMusicPlaylistKey
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.Playlist
+import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.queue.PlaylistLink
+import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.QueueBoard
+import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -33,6 +47,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.LocalDateTime
 
 /** Row 81: what the car's requests do, against a real (in-memory) database and QueueBoard. */
 @RunWith(RobolectricTestRunner::class)
@@ -43,13 +58,33 @@ class CarRequestsTest {
     private lateinit var board: QueueBoard
     private lateinit var callback: MediaLibrarySessionCallback
 
+    // What reached the player's side.
+    private val resumed = mutableListOf<String>()
+    private val started = mutableListOf<String>()
+    private var playedLoaded = 0
+
+    private val songsILike = PlaylistEntity(id = "LPlike", name = "1.\uD83C\uDFC6 Songs I like", bookmarkedAt = LocalDateTime.now())
+    private val gym = PlaylistEntity(id = "LPgym", name = "Gym", bookmarkedAt = LocalDateTime.now())
+
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         database = Room.inMemoryDatabaseBuilder(context, InternalDatabase::class.java).build()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         board = QueueBoard(database.queueDao, database.dao, scope, context)
-        callback = MediaLibrarySessionCallback(context, MusicDatabase(database), bare(), board)
+        runBlocking { context.dataStore.edit { it.clear() } }
+        val links = PlaylistQueues(board, database.dao)
+        val downloads = bare<DownloadUtil>().also { util ->
+            DownloadUtil::class.java.getDeclaredField("downloads").apply { isAccessible = true }
+                .set(util, MutableStateFlow(emptyMap<String, Download>()))
+        }
+        callback = MediaLibrarySessionCallback(NamedResources(context), MusicDatabase(database), downloads, board, links)
+        // The real lookup of the playlist's queue; only the player itself is left out.
+        callback.resumeLinked = { link, _, shuffle, _ ->
+            links.find(link)?.also { resumed += "${it.id} shuffle=$shuffle" } != null
+        }
+        callback.prepareQueue = { queue, title, _, shuffle, _ -> started += "$title ${queue.queueSourceKey} shuffle=$shuffle" }
+        callback.playLoaded = { playedLoaded++ }
     }
 
     @After
@@ -77,7 +112,139 @@ class CarRequestsTest {
         assertFalse(children.isCancelled)
     }
 
-    private fun voiceRequest(query: String) =
+    @Test
+    fun `an empty voice request starts Songs I like shuffled when it has no queue`() {
+        add(gym, "x")
+        add(songsILike, "a", "b", "c")
+        assertEquals(listOf("a", "b", "c"), songsSet(voiceRequest("")))
+        assertEquals(listOf("${songsILike.name} playlist:LPlike shuffle=true"), started)
+        assertTrue(resumed.isEmpty())
+        assertEquals(0, playedLoaded)
+    }
+
+    @Test
+    fun `My music carries on in the queue it has, by voice and by tap, without shuffling it`() {
+        add(songsILike, "a", "b")
+        val id = queueOf(songsILike, "a", "b")
+        val requests = listOf(voiceRequest(""), voiceRequest("play my music on FletchTunes"), voiceRequest("songs I like"), tap(MyMusic.MEDIA_ID))
+        for (request in requests) assertNull(songsSet(request))
+        assertEquals(List(requests.size) { "$id shuffle=false" }, resumed)
+        assertTrue(started.isEmpty())
+    }
+
+    @Test
+    fun `asking for a shuffle shuffles the queue My music has`() {
+        add(songsILike, "a", "b")
+        val id = queueOf(songsILike, "a", "b")
+        assertNull(songsSet(voiceRequest("shuffle my music")))
+        assertEquals(listOf("$id shuffle=true"), resumed)
+    }
+
+    @Test
+    fun `with no Songs I like playlist what is loaded plays on`() {
+        add(gym, "x")
+        assertNull(songsSet(voiceRequest("")))
+        assertNull(songsSet(voiceRequest("my music")))
+        assertNull(songsSet(tap(MyMusic.MEDIA_ID)))
+        assertEquals(3, playedLoaded)
+        assertTrue(started.isEmpty() && resumed.isEmpty())
+    }
+
+    @Test
+    fun `an empty My music playlist leaves the player alone`() {
+        add(songsILike)
+        assertNull(songsSet(voiceRequest("")))
+        assertTrue(started.isEmpty())
+    }
+
+    @Test
+    fun `the playlist chosen in Settings is My music`() {
+        add(songsILike, "a")
+        add(gym, "x", "y")
+        choose(gym.id)
+        assertEquals(listOf("x", "y"), songsSet(voiceRequest("some music")))
+        // Deleted since: back to the default.
+        choose("LPgone")
+        assertEquals(listOf("a"), songsSet(voiceRequest("some music")))
+    }
+
+    @Test
+    fun `one tap plays a playlist from the top, or carries on in its queue`() {
+        add(gym, "x", "y")
+        assertEquals(listOf("x", "y"), songsSet(tap(playlistMediaId(gym.id))))
+        assertEquals(listOf("Gym playlist:LPgym shuffle=false"), started)
+        val id = queueOf(gym, "x", "y")
+        assertNull(songsSet(tap(playlistMediaId(gym.id))))
+        assertEquals(listOf("$id shuffle=false"), resumed)
+    }
+
+    @Test
+    fun `an empty playlist leaves the player alone`() {
+        add(gym)
+        assertNull(songsSet(tap(playlistMediaId(gym.id))))
+        assertTrue(started.isEmpty())
+    }
+
+    @Test
+    fun `My music leads the Playlists tab, then playlists by name, then the built-in lists`() {
+        add(gym, "x")
+        add(PlaylistEntity(id = "LPch", name = "chill", bookmarkedAt = LocalDateTime.now()), "y")
+        add(songsILike, "a")
+        val tab = children(MusicService.PLAYLIST)
+        assertEquals(
+            listOf(MyMusic.MEDIA_ID, "playlist/LPlike/", "playlist/LPch/", "playlist/LPgym/", AA_DISCOVER, AA_DISCOVER_MIX, "playlist/LP_LIKED", "playlist/LP_DOWNLOADED"),
+            tab.map { it.mediaId },
+        )
+        assertEquals(List(4) { true } + List(4) { false }, tab.map { it.mediaMetadata.isPlayable })
+        assertEquals(List(4) { false } + List(4) { true }, tab.map { it.mediaMetadata.isBrowsable })
+        assertEquals(songsILike.name, tab.first().mediaMetadata.subtitle)
+        // A page at a time gives the same list.
+        assertEquals(tab.map { it.mediaId }, (0..2).flatMap { children(MusicService.PLAYLIST, it, 3) }.map { it.mediaId })
+    }
+
+    @Test
+    fun `My music leads the Queues tab, and is left out when there is no such playlist`() {
+        add(gym, "x")
+        val id = queueOf(gym, "x")
+        assertEquals(listOf("$AA_QUEUES/$id"), children(AA_QUEUES).map { it.mediaId })
+        add(songsILike, "a")
+        assertEquals(listOf(MyMusic.MEDIA_ID, "$AA_QUEUES/$id"), children(AA_QUEUES).map { it.mediaId })
+    }
+
+    @Test
+    fun `only a request that names nothing counts as an empty voice request`() {
+        assertEquals("", voiceRequest("").voiceQuery())
+        assertEquals("", voiceRequest(null).voiceQuery())
+        assertEquals("hello", voiceRequest("hello").voiceQuery())
+        assertNull(tap(MyMusic.MEDIA_ID).voiceQuery())
+        assertNull(MediaItem.fromUri("https://example.com/a.mp3").voiceQuery())
+    }
+
+    private fun add(playlist: PlaylistEntity, vararg ids: String) = runBlocking {
+        withContext(Dispatchers.IO) {
+            database.dao.insert(playlist)
+            ids.forEach { database.dao.insert(SongEntity(id = it, title = it)) }
+        }
+        database.dao.addSongsToPlaylist(Playlist(playlist, 0, emptyList()), ids.map { it to null }, false)
+    }
+
+    private fun queueOf(playlist: PlaylistEntity, vararg ids: String): String = runBlocking {
+        board.startQueue(PlaylistLink.of(playlist).key, playlist.name, ids.map { MediaMetadata(it, it, emptyList(), 100) })
+    }
+
+    private fun choose(playlistId: String) = runBlocking<Unit> {
+        ApplicationProvider.getApplicationContext<Context>().dataStore.edit { it[AndroidAutoMyMusicPlaylistKey] = playlistId }
+    }
+
+    private fun children(parentId: String, page: Int = 0, pageSize: Int = 100): List<MediaItem> {
+        val future = callback.onGetChildren(bare<MediaLibrarySession>(), bare(), parentId, page, pageSize, null)
+        assertTrue(await(future))
+        return future.get().value!!
+    }
+
+    private fun tap(mediaId: String) = MediaItem.Builder().setMediaId(mediaId).build()
+
+    private fun voiceRequest(query: String?) =
         MediaItem.Builder()
             .setRequestMetadata(MediaItem.RequestMetadata.Builder().setSearchQuery(query).build())
             .build()
@@ -105,4 +272,20 @@ class CarRequestsTest {
         val instance = unsafe.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
         return unsafe.getMethod("allocateInstance", Class::class.java).invoke(instance, T::class.java) as T
     }
+}
+
+/** Unit tests are built without the app's resources, so strings and icons get stand-in names. */
+@Suppress("DEPRECATION")
+private class NamedResources(base: Context) : ContextWrapper(base) {
+    private val named = object : Resources(base.assets, base.resources.displayMetrics, base.resources.configuration) {
+        override fun getText(id: Int): CharSequence = "s$id"
+        override fun getString(id: Int): String = "s$id"
+        override fun getString(id: Int, vararg formatArgs: Any?): String = "s$id"
+        override fun getQuantityString(id: Int, quantity: Int, vararg formatArgs: Any?): String = "$quantity"
+        override fun getResourcePackageName(resid: Int): String = "app"
+        override fun getResourceTypeName(resid: Int): String = "drawable"
+        override fun getResourceEntryName(resid: Int): String = "r$resid"
+    }
+
+    override fun getResources(): Resources = named
 }
