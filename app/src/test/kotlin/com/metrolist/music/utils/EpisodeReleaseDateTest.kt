@@ -48,9 +48,40 @@ class EpisodeReleaseDateTest {
     }
 
     @Test
-    fun labelReadsReleasedDateAndHowLongAgo() {
-        assertEquals("Released 14 Dec 2026 · 8 days ago", EpisodeReleaseDate.label(LocalDate.of(2026, 12, 14), today))
-        assertEquals("Released 22 Dec 2026 · today", EpisodeReleaseDate.label(today, today))
+    fun labelReadsTheDateAndHowLongAgo() {
+        assertEquals("14 Dec 2026 · 8 days ago", EpisodeReleaseDate.label(LocalDate.of(2026, 12, 14), today))
+        assertEquals("22 Dec 2026 · today", EpisodeReleaseDate.label(today, today))
+    }
+
+    @Test
+    fun rssDatesKeepThePublishersDay() {
+        fun rss(text: String?) = EpisodeReleaseDate.parseRssDate(text)?.toString()
+        // Each configured show's own format, from the live feeds on 2026-12-23.
+        assertEquals("2026-12-20T22:41", rss("Sun, 20 Dec 2026 22:41:25 +0000"))
+        assertEquals("2026-12-16T13:00", rss("Wed, 16 Dec 2026 13:00:00 -0700"))
+        assertEquals("2025-01-02T22:16", rss("Thu, 02 Jan 2025 22:16:05 PST"))
+        assertEquals("2026-12-03T10:00", rss("Thu, 03 Dec 2026 10:00:00 -0000"))
+        assertEquals("2010-09-01T07:00", rss("Wed, 1 Sep 2010 07:00:00 +0000"))
+        assertNull(rss(null))
+        assertNull(rss(""))
+        assertNull(rss("Wed, 31 Feb 2026 10:00:00 GMT"))
+        assertNull(rss("soon"))
+    }
+
+    @Test
+    fun listDatesOnlyWhenTheDayIsSure() {
+        fun list(text: String?) = EpisodeReleaseDate.parseListDate(text, today)?.toLocalDate()?.toString()
+        assertEquals("2025-05-22", list("May 22, 2025"))
+        assertEquals("2026-08-21", list("Aug 21"))
+        assertEquals("2026-12-19", list("3d ago"))
+        assertEquals("2026-12-19", list("3 days ago"))
+        // No sure year, or not a day.
+        assertNull(list("Dec 25"))
+        assertNull(list("2w ago"))
+        assertNull(list("Jan 2025"))
+        assertNull(list("409K views"))
+        assertNull(list("2 hr 40 min"))
+        assertNull(list(null))
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.metrolist.innertube.pages
 import com.metrolist.innertube.models.Album
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.EpisodeItem
+import com.metrolist.innertube.models.Menu
 import com.metrolist.innertube.models.MusicMultiRowListItemRenderer
 import com.metrolist.innertube.models.MusicResponsiveListItemRenderer
 import com.metrolist.innertube.models.PodcastItem
@@ -33,6 +34,40 @@ data class PodcastPage(
                 ?.let { listOf(Artist(it.text.trim(), null)) }
                 .orEmpty()
         }
+
+        /**
+         * FletchTunes: the show a list row belongs to, from the first podcast link in its byline,
+         * [sectionTitle] or menu ("Go to podcast"). Null when the row links to none.
+         */
+        fun extractPodcast(
+            renderer: MusicMultiRowListItemRenderer,
+            sectionTitle: List<Run>? = null,
+        ): Album? {
+            val runs =
+                renderer.subtitle?.runs.orEmpty() + renderer.secondSubtitle?.runs.orEmpty() +
+                    renderer.secondarySubtitle?.runs.orEmpty() + sectionTitle.orEmpty()
+            return podcastFromRuns(runs)
+                ?: podcastIdFromMenu(renderer.menu)?.let { id ->
+                    Album(name = extractPodcastArtists(renderer, sectionTitle).firstOrNull()?.name.orEmpty(), id = id)
+                }
+        }
+
+        fun podcastFromRuns(runs: List<Run>?): Album? =
+            runs?.firstNotNullOfOrNull { run ->
+                run.navigationEndpoint
+                    ?.browseEndpoint
+                    ?.takeIf { it.isPodcastEndpoint }
+                    ?.let { Album(name = run.text.trim(), id = it.browseId) }
+            }
+
+        fun podcastIdFromMenu(menu: Menu?): String? =
+            menu?.menuRenderer?.items?.firstNotNullOfOrNull { item ->
+                item.menuNavigationItemRenderer
+                    ?.navigationEndpoint
+                    ?.browseEndpoint
+                    ?.takeIf { it.isPodcastEndpoint }
+                    ?.browseId
+            }
 
         fun extractPodcastArtists(
             renderer: MusicMultiRowListItemRenderer,
@@ -94,7 +129,8 @@ data class PodcastPage(
                         ?.firstOrNull()
                         ?.text
                         ?.parseTime(),
-                publishDateText = subtitleRuns?.firstOrNull()?.firstOrNull()?.text,
+                // A show with public videos puts the view count first: "409K views • Aug 21".
+                publishDateText = subtitleRuns?.mapNotNull { it.firstOrNull()?.text }?.firstOrNull { !it.endsWith("views") && !it.endsWith("view") },
                 thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: return null,
                 explicit = false,
                 endpoint = renderer.onTap.watchEndpoint,

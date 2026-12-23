@@ -50,6 +50,29 @@ class AdFreeSourceTest {
     }
 
     @Test
+    fun releaseDateFromTheShowsRss() {
+        fun item(title: String, date: String?) =
+            "<item><title>$title</title>${date?.let { "<pubDate>$it</pubDate>" }.orEmpty()}<itunes:duration>9626</itunes:duration><description>d</description></item>"
+        fun date(show: AdFreeShow, title: String, vararg items: String) =
+            AdFreeMatching.rssReleaseDate(show, title, AdFreeMatching.parseRss(items.joinToString("")))?.toLocalDate()?.toString()
+
+        val lex507 = item("#507 – Anthropic, Claude &#038; the Future of Programming", "Sun, 20 Dec 2026 22:41:25 +0000")
+        val lex506 = item("#506 – Threat of Superintelligent AI", "Tue, 01 Dec 2026 22:43:29 +0000")
+        assertEquals("2026-12-20", date(AdFreeShows.LEX_FRIDMAN, "#507 – Anthropic, Claude & the Future of Programming", lex507, lex506))
+        assertEquals("2026-12-01", date(AdFreeShows.LEX_FRIDMAN, "#506 – Threat of Superintelligent AI", lex507, lex506))
+        assertNull(date(AdFreeShows.LEX_FRIDMAN, "#505 – GTA 6", lex507, lex506))
+        assertEquals(
+            "2025-01-02",
+            date(AdFreeShows.HARDCORE_HISTORY, "Show 72 - Mania for Subjugation II", item("Show 72 - Mania for Subjugation II", "Thu, 02 Jan 2025 22:16:05 PST")),
+        )
+        // A rerun under the same title: which day this one came out is not known.
+        val first = item("Ferry Tales", "Tue, 15 Dec 2026 09:00:00 +0000")
+        assertEquals("2026-12-15", date(AdFreeShows.NINETY_NINE_PERCENT_INVISIBLE, "Ferry Tales", first))
+        assertNull(date(AdFreeShows.NINETY_NINE_PERCENT_INVISIBLE, "Ferry Tales", first, item("Ferry Tales", "Tue, 15 Dec 2020 09:00:00 +0000")))
+        assertNull(date(AdFreeShows.NINETY_NINE_PERCENT_INVISIBLE, "Ferry Tales", item("Ferry Tales", null)))
+    }
+
+    @Test
     fun findsShowsByPodcastPage() {
         assertEquals(AdFreeShows.LEX_FRIDMAN, AdFreeShows.forPodcast("MPSPPLWyYktBs6x7bbMLd1DDvFn-yJ9Amcatgq"))
         assertEquals(AdFreeShows.INTENTIONALLY_BLANK, AdFreeShows.forPodcast("unknown", "Intentionally Blank"))

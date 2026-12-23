@@ -5,6 +5,7 @@
 
 package com.metrolist.music.utils
 
+import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -16,7 +17,8 @@ import java.util.Locale
 /**
  * FletchTunes: an episode's release date, shown under its title in the full player.
  *
- * The date comes from YouTube ([com.metrolist.innertube.YouTube.releaseDateText]) and is stored in
+ * The date comes from YouTube ([com.metrolist.innertube.YouTube.releaseDateText]) or, for a feed
+ * episode, from the show's RSS or page (AdFreeSourceResolver.releaseDate), and is stored in
  * the episode's `song.date` column, which nothing else writes for YouTube items (it was meant for a
  * local file's ID3 date). It is the publisher's local date, so an episode released late on the
  * 14th in California reads "14 Dec" everywhere.
@@ -85,13 +87,54 @@ object EpisodeReleaseDate {
         return null
     }
 
+    private val rssDate =
+        Regex("""\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{4})(?:\s+(\d{2}):(\d{2}))?""", RegexOption.IGNORE_CASE)
+    private val monthNames = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+    /**
+     * An RSS `pubDate`, "Wed, 16 Dec 2026 13:00:00 -0700". The day and time as the publisher wrote
+     * them, whatever the zone (feeds write "+0000", "-0700", "GMT" and "PST").
+     */
+    fun parseRssDate(text: String?): LocalDateTime? {
+        val match = rssDate.find(text ?: return null) ?: return null
+        val (day, month, year, hour, minute) = match.destructured
+        return try {
+            LocalDateTime.of(
+                year.toInt(),
+                monthNames.indexOf(month.lowercase(Locale.ENGLISH)) + 1,
+                day.toInt(),
+                hour.toIntOrNull() ?: 0,
+                minute.toIntOrNull() ?: 0,
+            )
+        } catch (_: DateTimeException) {
+            null
+        }
+    }
+
+    private val shortRelative = Regex("""^(\d+)\s*d(?:\s+ago)?$""", RegexOption.IGNORE_CASE)
+    private val monthAndDay = Regex("""^[A-Za-z]{3,9} \d{1,2}$""")
+
+    /**
+     * The date in an episode list: "May 22, 2025", "3d ago", or "Aug 21", which YouTube Music writes
+     * for a day of the current year. A month and day still to come this year has no sure year, so it
+     * gives null, as do "2w ago" and "Jan 2025".
+     */
+    fun parseListDate(text: String?, today: LocalDate = LocalDate.now()): LocalDateTime? {
+        val line = text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        shortRelative.find(line)?.let { return today.minusDays(it.groupValues[1].toLong()).atStartOfDay() }
+        if (monthAndDay.matches(line)) {
+            return parse("$line, ${today.year}", today)?.takeIf { !it.toLocalDate().isAfter(today) }
+        }
+        return parse(line, today)
+    }
+
     /** DateTimeFormatter wants "Dec", not "dec": capitalise each word of a lowercased line. */
     private fun capitalizeWords(text: String): String =
         text.split(' ').joinToString(" ") { word -> word.replaceFirstChar { it.uppercase() } }
 
-    /** "Released 14 Dec 2026 · 8 days ago". */
+    /** "14 Dec 2026 · 8 days ago": short enough for the narrow column beside the player's buttons. */
     fun label(date: LocalDate, today: LocalDate = LocalDate.now()): String =
-        "Released ${date.format(displayFormat)} · ${ago(date, today)}"
+        "${date.format(displayFormat)} · ${ago(date, today)}"
 
     /** How long ago, to the day for the last two weeks and coarser after that. */
     fun ago(date: LocalDate, today: LocalDate = LocalDate.now()): String {

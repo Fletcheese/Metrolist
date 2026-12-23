@@ -12,6 +12,7 @@ import com.metrolist.innertube.models.response.PlayerResponse
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB_REMIX
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.utils.EpisodeReleaseDate
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -30,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import timber.log.Timber
+import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -46,6 +48,8 @@ class AdFreeSourceResolver(
     private val isShowEnabled: suspend (AdFreeShow) -> Boolean,
     /** The episode's metadata, from the player's queue or the database. */
     private val metadataFor: suspend (String) -> MediaMetadata?,
+    /** The show of an episode whose metadata does not name one. */
+    private val shows: EpisodeShowLookup,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val prefs = context.getSharedPreferences("adfree_source_swaps", Context.MODE_PRIVATE)
@@ -144,7 +148,8 @@ class AdFreeSourceResolver(
 
     private suspend fun decideUncached(episodeId: String): Decision {
         val metadata = metadataFor(episodeId) ?: return Decision.Feed
-        val show = AdFreeShows.forEpisode(metadata) ?: return Decision.Feed
+        if (!metadata.isEpisode || metadata.uploadEntityId != null) return Decision.Feed
+        val show = AdFreeShows.forEpisode(metadata) ?: storedShow(episodeId) ?: lookUpShow(metadata) ?: return Decision.Feed
         if (!isShowEnabled(show)) {
             Timber.tag(TAG).d("ad-free off for ${show.name}; $episodeId plays the feed")
             return Decision.Feed
@@ -190,6 +195,76 @@ class AdFreeSourceResolver(
                 Decision.Feed
             }
         }
+    }
+
+    /** The show of a swap found earlier: the row may have lost it, but the answer was for this very episode. */
+    private fun storedShow(episodeId: String): AdFreeShow? =
+        (load(episodeId) as? Stored.Ok)?.takeIf { nowMs() - it.checkedAtMs < OK_LIFETIME_MS }?.let { AdFreeShows.byKey(it.swap.showKey) }
+
+    /** Row 258: an episode stored without its show (New episodes, a synced queue): ask YouTube which show it is. */
+    private suspend fun lookUpShow(metadata: MediaMetadata): AdFreeShow? {
+        val named = metadata.album?.id
+        return when (val result = shows.showOf(metadata)) {
+            is EpisodeShowLookup.Result.Found -> {
+                val show = AdFreeShows.forEpisode(metadata.copy(album = result.show))
+                if (named != result.show.id) {
+                    Timber.tag(TAG).i("ad-free: ${metadata.id} had no show; it is ${result.show.title} (${result.show.id}), ${if (show == null) "not swapped" else "ad-free show"}")
+                }
+                show
+            }
+
+            is EpisodeShowLookup.Result.Unknown -> {
+                Timber.tag(TAG).i("ad-free: ${metadata.id} '${metadata.title}' plays the feed: show unknown (${result.reason})")
+                null
+            }
+        }
+    }
+
+    /** What [releaseDate] found: the date, or null and whether asking again later could help. */
+    data class ReleaseDate(val date: LocalDateTime?, val source: String, val retry: Boolean)
+
+    /**
+     * Row 257: when a feed episode came out, which YouTube does not say for the episode's own id. The
+     * show's RSS first, then the date on the show's page. The swapped upload's date is not used: it is
+     * when the video went up, not when the episode came out. Never throws.
+     */
+    suspend fun releaseDate(episodeId: String): ReleaseDate {
+        val metadata = metadataFor(episodeId) ?: return ReleaseDate(null, "no metadata", retry = true)
+        val album =
+            when (val result = shows.showOf(metadata)) {
+                is EpisodeShowLookup.Result.Found -> result.show
+                is EpisodeShowLookup.Result.Unknown -> {
+                    // Intentionally Blank and Hardcore History are known by title alone.
+                    if (AdFreeShows.forEpisode(metadata) == null) return ReleaseDate(null, "show unknown (${result.reason})", result.retry)
+                    null
+                }
+            }
+        val withShow = if (album != null) metadata.copy(album = album) else metadata
+        var failed = false
+        AdFreeShows.forEpisode(withShow)?.let { show ->
+            try {
+                val items = show.datesRssUrl?.let { rssItems(it, chapters = show.rssUrl != null) }.orEmpty()
+                if (items.isEmpty()) failed = true
+                AdFreeMatching.rssReleaseDate(show, metadata.title, items)?.let { return ReleaseDate(it, "RSS of ${show.name}", retry = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "release date: no RSS for ${show.name}")
+                failed = true
+            }
+        }
+        if (album != null) {
+            try {
+                val text = shows.episodes(album.id).firstOrNull { it.id == episodeId }?.publishDateText
+                EpisodeReleaseDate.parseListDate(text)?.let { return ReleaseDate(it, "show page '$text'", retry = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "release date: no page for ${album.id}")
+                failed = true
+            }
+        }
+        return ReleaseDate(null, "not in the show's RSS or page", retry = failed)
     }
 
     private sealed interface Lookup {
@@ -279,6 +354,9 @@ class AdFreeSourceResolver(
     private data class Fetched<T>(val value: T, val atMs: Long)
 
     private val feedMutex = Mutex()
+
+    /** Its own lock, so a release date's RSS download never holds up a play that needs a channel feed. */
+    private val rssMutex = Mutex()
     private val channelFeeds = HashMap<String, Fetched<List<ChannelVideo>>>()
     private val rssEpisodes = HashMap<String, Fetched<List<RssEpisode>>>()
 
@@ -296,27 +374,26 @@ class AdFreeSourceResolver(
         feedTitle: String,
     ): RssEpisode? {
         val url = show.rssUrl ?: return null
-        val items =
-            feedMutex.withLock {
-                rssEpisodes[url]?.takeIf { nowMs() - it.atMs < FEED_LIFETIME_MS }?.value
-                    ?: run {
-                        val response = httpClient.get(url) { header("User-Agent", PUBLISHER_USER_AGENT) }
-                        val parsed = if (response.status == HttpStatusCode.OK) AdFreeMatching.parseRss(response.bodyAsText()) else emptyList()
-                        // Keep only what the swap reads, not every item's full show notes.
-                        val slim = parsed.map { it.copy(description = AdFreeMatching.parseChapters(it.description).joinToString("\n") { c -> "${c.startSeconds.toTimestamp()} - ${c.title}" }) }
-                        rssEpisodes[url] = Fetched(slim, nowMs())
-                        slim
-                    }
-            }
-        return when (show.match) {
-            AdFreeMatch.EPISODE_NUMBER -> {
-                val number = show.feedNumber(feedTitle) ?: return null
-                items.firstOrNull { show.feedNumber(it.title) == number }
-            }
-
-            AdFreeMatch.TITLE -> items.firstOrNull { AdFreeMatching.normalizeTitle(it.title) == AdFreeMatching.normalizeTitle(feedTitle) }
-        }
+        return AdFreeMatching.rssMatches(show, feedTitle, rssItems(url, chapters = true)).firstOrNull()
     }
+
+    /** A show's RSS items, without their show notes: only the chapter lines, and only when [chapters]. */
+    private suspend fun rssItems(
+        url: String,
+        chapters: Boolean,
+    ): List<RssEpisode> =
+        rssMutex.withLock {
+            rssEpisodes[url]?.takeIf { nowMs() - it.atMs < FEED_LIFETIME_MS }?.let { return@withLock it.value }
+            val response = httpClient.get(url) { header("User-Agent", PUBLISHER_USER_AGENT) }
+            val parsed = if (response.status == HttpStatusCode.OK) AdFreeMatching.parseRss(response.bodyAsText()) else emptyList()
+            val slim =
+                parsed.map { item ->
+                    val outline = if (chapters) AdFreeMatching.parseChapters(item.description) else emptyList()
+                    item.copy(description = outline.joinToString("\n") { c -> "${c.startSeconds.toTimestamp()} - ${c.title}" })
+                }
+            rssEpisodes[url] = Fetched(slim, nowMs())
+            slim
+        }
 
     // ---- Stored answers ----
 

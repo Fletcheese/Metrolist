@@ -1,6 +1,7 @@
 package com.metrolist.innertube
 
 import com.metrolist.innertube.models.AccountInfo
+import com.metrolist.innertube.models.Album
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.ArtistItem
@@ -2568,7 +2569,7 @@ object YouTube {
                             id = renderer.onTap.watchEndpoint.videoId,
                             title = title,
                             artists = artists,
-                            album = null,
+                            album = PodcastPage.extractPodcast(renderer, shelf.title?.runs),
                             duration = duration,
                             thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: "",
                             isEpisode = true,
@@ -2614,7 +2615,7 @@ object YouTube {
                                 id = renderer.onTap.watchEndpoint.videoId,
                                 title = title,
                                 artists = artists,
-                                album = null,
+                                album = PodcastPage.extractPodcast(renderer, carousel.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs),
                                 duration = duration,
                                 thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: "",
                                 isEpisode = true,
@@ -2944,6 +2945,31 @@ object YouTube {
                 ?.firstNotNullOfOrNull { it?.videoPrimaryInfoRenderer?.dateText?.simpleText }
                 ?.takeIf { it.isNotBlank() }
         }
+
+    /**
+     * FletchTunes: the podcast [videoId] is an episode of, by its watch page's queue row, which links
+     * to the show ("MPSP…"). Null when YouTube Music names none (a song, or an answer with no queue).
+     */
+    suspend fun episodeShow(videoId: String): Result<Album?> =
+        runCatching {
+            innerTube
+                .next(WEB_REMIX, videoId, null, null, null, null)
+                .body<NextResponse>()
+                .contents.singleColumnMusicWatchNextResultsRenderer
+                ?.tabbedRenderer
+                ?.watchNextTabbedResultsRenderer
+                ?.tabs
+                ?.firstOrNull()
+                ?.tabRenderer
+                ?.content
+                ?.musicQueueRenderer
+                ?.content
+                ?.playlistPanelRenderer
+                ?.contents
+                ?.mapNotNull { it.playlistPanelVideoRenderer }
+                ?.firstOrNull { it.videoId == videoId }
+                ?.let(NextPage::podcastOf)
+        }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun registerPlayback(
         videoId: String,

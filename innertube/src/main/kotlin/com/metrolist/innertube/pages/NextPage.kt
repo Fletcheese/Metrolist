@@ -24,6 +24,13 @@ data class NextResult(
 )
 
 object NextPage {
+    /** FletchTunes: the podcast a watch-panel row belongs to, when it is an episode. */
+    fun podcastOf(renderer: PlaylistPanelVideoRenderer): Album? =
+        PodcastPage.podcastFromRuns(renderer.longBylineText?.runs)
+            ?: PodcastPage.podcastIdFromMenu(renderer.menu)?.let { id ->
+                Album(name = renderer.longBylineText?.runs?.firstOrNull()?.text.orEmpty(), id = id)
+            }
+
     fun fromPlaylistPanelVideoRenderer(renderer: PlaylistPanelVideoRenderer): SongItem? {
         val longByLineRuns = renderer.longBylineText?.runs?.splitBySeparator() ?: return null
 

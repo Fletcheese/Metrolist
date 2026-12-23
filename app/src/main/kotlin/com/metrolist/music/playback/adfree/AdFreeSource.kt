@@ -6,6 +6,8 @@
 package com.metrolist.music.playback.adfree
 
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.utils.EpisodeReleaseDate
+import java.time.LocalDateTime
 
 // FletchTunes (row 258): the "ad-free source" swap. A podcast-feed episode keeps its feed identity
 // (queue, listened marker, synced position), but its audio is played from the show's own YouTube
@@ -53,6 +55,8 @@ data class AdFreeShow(
     val uploadMarker: String? = name,
     val numberQueryPrefix: String = "$name #",
     val idAndTitleRequired: Boolean = match == AdFreeMatch.EPISODE_NUMBER,
+    /** The show's RSS, for release dates only (row 257); [rssUrl] also takes part in matching. */
+    val datesRssUrl: String? = rssUrl,
 ) {
     /** The episode number in a feed title, or null. */
     fun feedNumber(feedTitle: String): Int? =
@@ -104,6 +108,7 @@ object AdFreeShows {
             rssUrl = null,
             // A different, longer edit: 113 to 162 s longer on Ep. 288 and 289.
             ytMinusFeedSeconds = -30L..600L,
+            datesRssUrl = "https://rss.buzzsprout.com/1796140.rss",
         )
 
     val NINETY_NINE_PERCENT_INVISIBLE =
@@ -119,6 +124,7 @@ object AdFreeShows {
             rssUrl = null,
             // Same length as the feed's declared duration; the served feed carries ~5 min of inserted ads.
             ytMinusFeedSeconds = -600L..30L,
+            datesRssUrl = "https://feeds.simplecast.com/BqbsxVfO",
         )
 
     // Row 258, second pass (2026-12-22): the other subscriptions were checked against their channels.
@@ -148,6 +154,7 @@ object AdFreeShows {
             uploadMarker = null,
             numberQueryPrefix = "Hardcore History ",
             idAndTitleRequired = false,
+            datesRssUrl = "https://feeds.feedburner.com/dancarlin/history?format=xml",
         )
 
     val SCIENCE_VS =
@@ -165,6 +172,7 @@ object AdFreeShows {
             // and the served feed adds about 250 s of inserted ads on top. Some uploads are retitled
             // ("What REALLY Makes Your Muscles Grow"); those episodes play the feed.
             ytMinusFeedSeconds = -400L..30L,
+            datesRssUrl = "https://feeds.megaphone.fm/sciencevs",
         )
 
     val all: List<AdFreeShow> =
@@ -179,6 +187,13 @@ object AdFreeShows {
     ): AdFreeShow? =
         all.firstOrNull { podcastId != null && podcastId in it.podcastIds }
             ?: title?.let { t -> all.firstOrNull { AdFreeMatching.normalizeTitle(it.name) == AdFreeMatching.normalizeTitle(t) } }
+
+    /**
+     * The shows whose pages are worth checking for an episode with no show: those whose title pattern
+     * [title] fits or, when it fits none, those without a pattern. Never an answer by itself.
+     */
+    fun candidatesFor(title: String): List<AdFreeShow> =
+        all.filter { it.feedTitlePattern?.containsMatchIn(title) == true }.ifEmpty { all.filter { it.feedTitlePattern == null } }
 
     /** The show a feed episode belongs to, or null when it is not one of [all]. */
     fun forEpisode(metadata: MediaMetadata?): AdFreeShow? {
@@ -207,6 +222,8 @@ data class RssEpisode(
     val title: String,
     val durationSeconds: Long?,
     val description: String,
+    /** `pubDate` as the feed writes it. */
+    val pubDate: String? = null,
 )
 
 data class Chapter(
@@ -302,8 +319,40 @@ object AdFreeMatching {
                 title = decodeEntities(tag(item, "title").orEmpty()),
                 durationSeconds = tag(item, "itunes:duration")?.let(::parseDuration),
                 description = tag(item, "description").orEmpty(),
+                pubDate = tag(item, "pubDate")?.trim(),
             )
         }.toList()
+
+    /** [items] of [show]'s RSS that are the episode titled [feedTitle]. */
+    fun rssMatches(
+        show: AdFreeShow,
+        feedTitle: String,
+        items: List<RssEpisode>,
+    ): List<RssEpisode> =
+        when (show.match) {
+            AdFreeMatch.EPISODE_NUMBER -> {
+                val number = show.feedNumber(feedTitle)
+                if (number == null) emptyList() else items.filter { show.feedNumber(it.title) == number }
+            }
+
+            AdFreeMatch.TITLE -> {
+                val wanted = normalizeTitle(feedTitle)
+                if (wanted.isEmpty()) emptyList() else items.filter { normalizeTitle(it.title) == wanted }
+            }
+        }
+
+    /**
+     * Row 257: when the episode titled [feedTitle] came out, by [show]'s own RSS. Null when it is not
+     * there, or when the same title came out on two different days (a rerun), which would be a guess.
+     */
+    fun rssReleaseDate(
+        show: AdFreeShow,
+        feedTitle: String,
+        items: List<RssEpisode>,
+    ): LocalDateTime? {
+        val dates = rssMatches(show, feedTitle, items).map { EpisodeReleaseDate.parseRssDate(it.pubDate) }
+        return dates.firstOrNull()?.takeIf { first -> dates.all { it?.toLocalDate() == first.toLocalDate() } }
+    }
 
     /** "2:40:26", "40:26" or "9626". */
     fun parseDuration(text: String): Long? {

@@ -1159,7 +1159,8 @@ fun BottomSheetPlayer(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = TextBackgroundColor.copy(alpha = 0.85f),
-                            maxLines = 1,
+                            // One line at the normal text size; a large one wraps rather than cuts.
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 4.dp),
                         )

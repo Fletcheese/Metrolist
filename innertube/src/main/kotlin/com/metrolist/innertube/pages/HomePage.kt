@@ -107,7 +107,7 @@ data class HomePage(
                     id = renderer.onTap?.watchEndpoint?.videoId ?: return null,
                     title = renderer.title?.runs?.firstOrNull()?.text ?: return null,
                     author = null,
-                    podcast = null,
+                    podcast = PodcastPage.extractPodcast(renderer),
                     duration = subtitleRuns?.lastOrNull()?.firstOrNull()?.text?.parseTime(),
                     publishDateText = subtitleRuns?.firstOrNull()?.firstOrNull()?.text,
                     thumbnail = renderer.thumbnail?.getThumbnailUrl() ?: return null,

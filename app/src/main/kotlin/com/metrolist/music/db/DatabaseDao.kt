@@ -1704,6 +1704,10 @@ interface DatabaseDao {
     @Query("UPDATE song SET date = :date WHERE id = :songId")
     fun updateReleaseDate(songId: String, date: LocalDateTime): Int
 
+    // FletchTunes (row 258): the show of an episode whose row was stored without one.
+    @Query("UPDATE song SET albumId = :podcastId, albumName = :podcastName WHERE id = :songId AND isEpisode = 1 AND albumId IS NULL")
+    fun fillEpisodeShow(songId: String, podcastId: String, podcastName: String): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insert(song: SongEntity): Long
 
@@ -1767,6 +1771,9 @@ interface DatabaseDao {
         block: (SongEntity) -> SongEntity = { it },
     ) {
         val inserted = insert(mediaMetadata.toSongEntity().let(block)) != -1L
+        if (!inserted && mediaMetadata.isEpisode) {
+            mediaMetadata.album?.let { fillEpisodeShow(mediaMetadata.id, it.id, it.title) }
+        }
         if (!inserted && songArtistMap(mediaMetadata.id).isNotEmpty()) return
 
         mediaMetadata.artists.forEachIndexed { index, artist ->

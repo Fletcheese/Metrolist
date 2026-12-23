@@ -280,6 +280,7 @@ import com.metrolist.music.constants.adFreeSourceKey
 import com.metrolist.music.playback.adfree.AdFreeSourceResolver
 import com.metrolist.music.playback.adfree.AdFreeSwap
 import com.metrolist.music.playback.adfree.EpisodeAudioSource
+import com.metrolist.music.playback.adfree.EpisodeShowLookup
 import kotlinx.coroutines.flow.update
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
@@ -421,6 +422,13 @@ class MusicService :
                     else -> queued
                 }
             },
+            shows =
+                EpisodeShowLookup(
+                    watchShow = { id -> YouTube.episodeShow(id).getOrThrow()?.let { SongMetadata.Album(it.id, it.name) } },
+                    showPage = { id -> YouTube.podcast(id).getOrThrow().episodes },
+                    store = { id, show -> withContext(Dispatchers.IO) { database.fillEpisodeShow(id, show.id, show.title) } },
+                    isOnline = { connectivityManager.activeNetwork != null },
+                ),
         )
     }
 
@@ -670,11 +678,19 @@ class MusicService :
                 val result = withContext(Dispatchers.IO) { YouTube.releaseDateText(episodeId) }
                     .onFailure { if (it is CancellationException) throw it }
                 val text = result.getOrNull()
-                val date = EpisodeReleaseDate.parse(text)
+                var date = EpisodeReleaseDate.parse(text)
                 Timber.tag(TAG).d("Release date for $episodeId: '$text' -> $date")
+                var retry = result.isFailure
+                if (date == null) {
+                    // Row 257: YouTube gives none for a podcast-feed episode's own id; its show does.
+                    val fromShow = withContext(Dispatchers.IO) { adFreeSource.releaseDate(episodeId) }
+                    date = fromShow.date
+                    retry = retry || fromShow.retry
+                    Timber.tag(TAG).d("Release date for $episodeId from its show: $date (${fromShow.source})")
+                }
                 if (date == null) {
                     // A network failure is tried again next time; an answer with no usable date is not.
-                    if (result.isSuccess) releaseDateMisses += episodeId
+                    if (!retry) releaseDateMisses += episodeId
                     return@collectLatest
                 }
                 // The player writes the episode's row as it starts; give it a few seconds to appear.

@@ -241,6 +241,7 @@ data class ArtistPage(
                                 ?.firstOrNull()
                                 ?.text ?: return null,
                         author = PodcastPage.extractPodcastByline(renderer.subtitle?.runs).firstOrNull(),
+                        podcast = PodcastPage.podcastFromRuns(renderer.subtitle?.runs),
                         thumbnail = renderer.thumbnailRenderer.getThumbnailUrl() ?: return null,
                         endpoint = WatchEndpoint(videoId = videoId),
                         publishDateText = renderer.subtitle?.runs?.lastOrNull()?.text,
