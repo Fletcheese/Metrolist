@@ -201,6 +201,7 @@ fun ArtistItemsScreen(
                                                 YouTubeQueue(
                                                     item.endpoint ?: WatchEndpoint(videoId = item.id),
                                                     item.toMediaMetadata(),
+                                                    songOnly = true,
                                                 ),
                                             )
                                         }
@@ -280,6 +281,7 @@ fun ArtistItemsScreen(
                                                 YouTubeQueue(
                                                     item.endpoint ?: WatchEndpoint(videoId = item.id),
                                                     item.toMediaMetadata(),
+                                                    songOnly = true,
                                                 ),
                                             )
                                         }

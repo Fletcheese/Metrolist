@@ -23,7 +23,7 @@ class ListQueue(
     /**
      * FletchTunes: the user tapped one song in a list that is not an album or playlist (Library
      * songs, History, local search results, an artist's library songs). Only that song goes
-     * into the queue; the songs after it go to the Autoplay list.
+     * into the queue ("Single songs"); the songs after it go to the Autoplay list.
      */
     val songOnly: Boolean = false,
     /** FletchTunes: the list is a show's episodes (a podcast page, Downloaded episodes). */
@@ -33,6 +33,10 @@ class ListQueue(
 
     override val queueSourceKey: String? =
         if (songOnly) null else sourceKey ?: title?.let { "list:$it" }
+
+    override val isSingleSong: Boolean = songOnly && startIndex in items.indices
+
+    override val singleSong: MediaMetadata? get() = items.getOrNull(startIndex)?.metadata
 
     override suspend fun getInitialStatus() =
         if (songOnly && startIndex in items.indices) {

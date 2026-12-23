@@ -211,6 +211,7 @@ import com.metrolist.music.playback.queues.EmptyQueue
 import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.PodcastQueue
+import com.metrolist.music.playback.queue.SingleSongs
 import com.metrolist.music.playback.queue.isPlaylistKey
 import com.metrolist.music.playback.queue.planLinkedStart
 import com.metrolist.music.playback.queues.ListQueue
@@ -2284,6 +2285,11 @@ class MusicService :
             val episode = if (listenTogetherGuest) null else queue.podcastEpisodeToStart()
             if (episode != null) {
                 playInPodcastQueue(episode, playWhenReady)
+                return
+            }
+            // One song on its own plays in "Single songs", by the same exceptions.
+            if (!listenTogetherGuest && queue.isSingleSong) {
+                playSingleSong(queue, playWhenReady)
                 return
             }
         }
@@ -5370,6 +5376,108 @@ class MusicService :
                 playWhenReady = playWhenReady,
                 resumeBoardQueueId = PodcastQueue.ID,
             )
+        }
+    }
+
+    // The newest single-song start; an older one still loading its song gives way to it.
+    private var singleSongRequest = 0
+
+    /**
+     * FletchTunes: plays the one song of [queue] in the "Single songs" queue (SingleSongs.kt). The
+     * queue that was playing keeps its song and position. Main thread.
+     */
+    private fun playSingleSong(queue: Queue, playWhenReady: Boolean) {
+        val request = ++singleSongRequest
+        queue.singleSong?.let {
+            startSingleSong(queue, it, playWhenReady)
+            return
+        }
+        // A bare link: what is playing carries on until YouTube says which song it is.
+        val generation = boardQueueGeneration
+        scope.launch(SilentHandler) {
+            val status = singleSongStatus(queue)
+            if (generation != boardQueueGeneration || request != singleSongRequest) return@launch
+            val song = status.items.getOrNull(status.mediaItemIndex)?.metadata ?: return@launch
+            if (song.isEpisode) playInPodcastQueue(song, playWhenReady) else startSingleSong(queue, song, playWhenReady, status)
+        }
+    }
+
+    private suspend fun singleSongStatus(queue: Queue): Queue.Status =
+        withContext(Dispatchers.IO) {
+            queue
+                .getInitialStatus()
+                .filterExplicit(dataStore.get(HideExplicitKey, false))
+                .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
+        }
+
+    /**
+     * [song] plays at once; then the songs waiting in "Single songs" go in after it, the row is
+     * saved, and last (it may need the network) [queue]'s suggestions go to Autoplay.
+     */
+    private fun startSingleSong(
+        queue: Queue,
+        song: com.metrolist.music.models.MediaMetadata,
+        playWhenReady: Boolean,
+        loaded: Queue.Status? = null,
+    ) {
+        // Read before the player changes. Null when another queue is loaded: QueueBoard has them.
+        val waiting =
+            if (activeQueueBoardId == SingleSongs.ID && player.mediaItemCount > 0) {
+                val order = playOrderIndices()
+                SingleSongs
+                    .waiting(order, order.indexOf(player.currentMediaItemIndex))
+                    .mapNotNull { player.getMediaItemAt(it).metadata }
+            } else {
+                // The outgoing queue keeps its place, as in playQueue().
+                recordActiveQueuePlayback()
+                null
+            }
+        activeQueueBoardId = null
+        val generation = ++boardQueueGeneration
+        pendingAutoplayItem = null
+        pendingAutoplayIndex.value = -1
+        autoplaySource = null
+        automixItems.value = emptyList()
+        pendingSessionQueue = null
+        currentQueue = queue
+        val title = getString(R.string.single_songs_queue_title)
+        queueTitle = title
+        originalQueueSize = 1
+        if (!dataStore.get(PersistentShuffleAcrossQueuesKey, false)) player.shuffleModeEnabled = false
+        player.setMediaItem(song.toMediaItem())
+        player.prepare()
+        player.playWhenReady = playWhenReady
+
+        scope.launch(SilentHandler) {
+            val saved =
+                runCatching { queueBoard.startSingleSong(song, waiting, title) }
+                    .onFailure { Timber.tag(TAG).e(it, "Failed to put the song in Single songs") }
+                    .getOrNull()
+            if (generation != boardQueueGeneration) return@launch
+            if (saved != null) {
+                Timber.tag(TAG).d("Single songs: playing ${song.id}, ${saved.songs.size - 1} song(s) after it")
+                queueTitle = saved.title
+                val after = saved.songs.drop(1)
+                if (after.isNotEmpty()) {
+                    player.addMediaItems(1, after.map { it.toMediaItem() })
+                    // Row 194: one playlist change per main-thread turn.
+                    kotlinx.coroutines.yield()
+                    if (generation != boardQueueGeneration) return@launch
+                    originalQueueSize = player.mediaItemCount
+                    if (player.shuffleModeEnabled) {
+                        applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, dataStore.get(ShufflePlaylistFirstKey, false))
+                    }
+                }
+                activeQueueBoardId = SingleSongs.ID
+                // Catch up on anything the player changed while the row was being written.
+                syncActiveQueueToBoard()
+            }
+            settledBoardGeneration = generation
+            playlistChecks.trySend(Unit)
+
+            // Offline there are no suggestions; the song and its queue stand without them.
+            val status = loaded ?: runCatching { singleSongStatus(queue) }.getOrNull() ?: return@launch
+            if (generation == boardQueueGeneration) adoptSuggestions(queue, status.suggestions)
         }
     }
 

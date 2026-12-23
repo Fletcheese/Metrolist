@@ -1039,6 +1039,7 @@
     <string name="unpin_queue">Unpin queue</string>
     <string name="queue_pinned">Pinned</string>
     <string name="podcasts_queue_title">Podcasts</string>
+    <string name="single_songs_queue_title">Single songs</string>
     <string name="podcast_queue_kind">Podcast queue</string>
     <string name="music_queue_kind">Music queue</string>
     <string name="rename_queue">Rename queue</string>

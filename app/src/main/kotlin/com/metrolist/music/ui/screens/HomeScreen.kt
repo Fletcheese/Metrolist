@@ -839,7 +839,8 @@ fun HomeScreen(
                                                 } else {
                                                     ListQueue(
                                                         title = it.title,
-                                                        items = listOf(it.toMediaItem())
+                                                        items = listOf(it.toMediaItem()),
+                                                        songOnly = true,
                                                     )
                                                 }
                                             )
@@ -940,11 +941,13 @@ fun HomeScreen(
                                                         videoId = item.id,
                                                     ),
                                                     item.toMediaMetadata(),
+                                                    songOnly = true,
                                                 )
                                             } else {
                                                 ListQueue(
                                                     title = item.title,
-                                                    items = listOf(item.toMediaItem())
+                                                    items = listOf(item.toMediaItem()),
+                                                    songOnly = true,
                                                 )
                                             }
                                         )
@@ -1527,11 +1530,13 @@ fun HomeScreen(
                                                                                                                         videoId = randomItem.id,
                                                                                                                     ),
                                                                                                                 randomItem.toMediaMetadata(),
+                                                                                                                songOnly = true,
                                                                                                             )
                                                                                                         } else {
                                                                                                             ListQueue(
                                                                                                                 title = randomItem.title,
-                                                                                                                items = listOf(randomItem.toMediaItem())
+                                                                                                                items = listOf(randomItem.toMediaItem()),
+                                                                                                                songOnly = true,
                                                                                                             )
                                                                                                         }
                                                                                                     )
@@ -1609,10 +1614,9 @@ fun HomeScreen(
                                                                                             ListQueue(
                                                                                                 title = item.title,
                                                                                                 items = listOf(item.toMediaItem()),
+                                                                                                songOnly = true,
                                                                                             ),
-                                                                                            newBoardQueue = true,
                                                                                         )
-                                                                                        playerConnection.player.shuffleModeEnabled = true
                                                                                     }
 
                                                                                     is AlbumItem -> {
@@ -1692,11 +1696,13 @@ fun HomeScreen(
                                                                                                                         videoId = item.id,
                                                                                                                     ),
                                                                                                                 item.toMediaMetadata(),
+                                                                                                                songOnly = true,
                                                                                                             )
                                                                                                         } else {
                                                                                                             ListQueue(
                                                                                                                 title = item.title,
-                                                                                                                items = listOf(item.toMediaItem())
+                                                                                                                items = listOf(item.toMediaItem()),
+                                                                                                                songOnly = true,
                                                                                                             )
                                                                                                         }
                                                                                                     )
@@ -1933,7 +1939,8 @@ fun HomeScreen(
                                                                             } else {
                                                                                 ListQueue(
                                                                                     title = song!!.title,
-                                                                                    items = listOf(song!!.toMediaItem())
+                                                                                    items = listOf(song!!.toMediaItem()),
+                                                                                    songOnly = true,
                                                                                 )
                                                                             }
                                                                         )
@@ -2049,11 +2056,13 @@ fun HomeScreen(
                                                                     YouTubeQueue(
                                                                         song.endpoint ?: WatchEndpoint(videoId = song.id),
                                                                         mediaMetadata,
+                                                                        songOnly = true,
                                                                     )
                                                                 } else {
                                                                     ListQueue(
                                                                         title = song.title,
-                                                                        items = listOf(song.toMediaItem())
+                                                                        items = listOf(song.toMediaItem()),
+                                                                        songOnly = true,
                                                                     )
                                                                 }
                                                             )
@@ -2256,7 +2265,8 @@ fun HomeScreen(
                                                                             } else {
                                                                                 ListQueue(
                                                                                     title = song!!.title,
-                                                                                    items = listOf(song!!.toMediaItem())
+                                                                                    items = listOf(song!!.toMediaItem()),
+                                                                                    songOnly = true,
                                                                                 )
                                                                             }
                                                                         )
@@ -2478,11 +2488,13 @@ fun HomeScreen(
                                                                                 YouTubeQueue(
                                                                                     song.endpoint ?: WatchEndpoint(videoId = song.id),
                                                                                     song.toMediaMetadata(),
+                                                                                    songOnly = true,
                                                                                 )
                                                                             } else {
                                                                                 ListQueue(
                                                                                     title = song.title,
-                                                                                    items = listOf(song.toMediaItem())
+                                                                                    items = listOf(song.toMediaItem()),
+                                                                                    songOnly = true,
                                                                                 )
                                                                             }
                                                                         )

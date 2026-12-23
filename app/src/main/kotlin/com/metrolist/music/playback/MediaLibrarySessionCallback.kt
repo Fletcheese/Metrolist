@@ -110,6 +110,7 @@ constructor(
         { link, queue, shuffle, tapped -> service.resumeLinkedPlaylist(link, queue, shuffle, tapped) }
     internal var prepareQueue: (Queue, String?, List<MediaItem>, Boolean, List<MediaItem>) -> Unit =
         { queue, title, items, shuffle, suggestions -> service.prepareSessionQueue(queue, title, items, shuffle, suggestions) }
+    internal var playSingleSong: (Queue) -> Unit = { service.playQueue(it) }
     internal var playLoaded: suspend () -> Unit = {
         if (service.player.mediaItemCount > 0) {
             service.player.play()
@@ -923,14 +924,15 @@ constructor(
                     throw HandledByService()
                 }
 
-                // FletchTunes: a song picked from the library or an artist's songs is the only
-                // song in the queue; the songs after it go to Autoplay.
+                // FletchTunes: a song picked from the library or an artist's songs plays in the
+                // "Single songs" queue; the songs after it go to Autoplay.
                 MusicService.SONG -> {
                     val songId = path.getOrNull(1) ?: return defaultResult
                     val allSongs = database.songsByCreateDateAsc().first().map { it.toMediaItem() }
                     playTappedEpisode(allSongs, allSongs.indexOfFirst { it.mediaId == songId })
                     val index = allSongs.indexOfFirst { it.mediaId == songId }.takeIf { it != -1 } ?: 0
-                    songOnlySessionQueue(allSongs, index, startPositionMs) ?: defaultResult
+                    playSongOnly(allSongs, index)
+                    defaultResult
                 }
 
                 // FletchTunes Discover row tapped in the car (row 236): resolve its playlist and
@@ -960,7 +962,8 @@ constructor(
                     val songs = database.artistSongsByCreateDateAsc(artistId).first().map { it.toMediaItem() }
                     playTappedEpisode(songs, songs.indexOfFirst { it.mediaId == songId })
                     val index = songs.indexOfFirst { it.mediaId == songId }.takeIf { it != -1 } ?: 0
-                    songOnlySessionQueue(songs, index, startPositionMs) ?: defaultResult
+                    playSongOnly(songs, index)
+                    defaultResult
                 }
 
                 MusicService.ALBUM -> {
@@ -1153,41 +1156,15 @@ constructor(
                     // voice request, goes into the pinned Podcasts queue rather than its own queue.
                     selectedSong?.takeIf { it.song.isEpisode }?.let { playInPodcastQueue(it.toMediaMetadata()) }
 
-                    if(context.dataStore.get(AutoRadioQueueKey, true)) {
-                        val radioQueue = YouTubeQueue.radio(selectedSong?.toMediaMetadata() ?: return defaultResult)
-                        val radioStatus = runCatching {
-                            withContext(Dispatchers.IO) {
-                                radioQueue
-                                    .getInitialStatus()
-                                    .filterExplicit(context.dataStore.get(HideExplicitKey, false))
-                                    .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
-                            }
-                        }.getOrNull()
-
-                        if (radioStatus != null && radioStatus.items.isNotEmpty()) {
-                            // FletchTunes: the queue gets only the song; the radio (and its
-                            // further pages) go to Autoplay.
-                            return sessionQueue(
-                                radioQueue,
-                                radioStatus.items,
-                                radioStatus.items.indexOfFirst { it.mediaId == selectedSong.id }.coerceAtLeast(0),
-                                C.TIME_UNSET,
-                                title = radioStatus.title,
-                                suggestions = radioStatus.suggestions,
-                            )
-                        }
-                    }
-
-                    val items = listOf(selectedSong?.toMediaItem() ?: return defaultResult)
-                    sessionQueue(
-                        ListQueue(
-                            title = selectedSong.song.title,
-                            items = items,
-                        ),
-                        items,
-                        0,
-                        C.TIME_UNSET,
-                        title = selectedSong.song.title,
+                    // One song, by voice or picked from the car's search: the "Single songs" queue.
+                    // Its radio goes to Autoplay, as for a song tapped in the app's search.
+                    val song = selectedSong ?: return defaultResult
+                    playSingle(
+                        if (context.dataStore.get(AutoRadioQueueKey, true)) {
+                            YouTubeQueue.radio(song.toMediaMetadata())
+                        } else {
+                            ListQueue(title = song.song.title, items = listOf(song.toMediaItem()), songOnly = true)
+                        },
                     )
                 }
 
@@ -1374,21 +1351,16 @@ constructor(
         return MediaSession.MediaItemsWithStartPosition(items, startIndex, startPositionMs)
     }
 
-    /** One song picked from a list: it alone goes in the queue, the songs after it to Autoplay. */
-    private suspend fun songOnlySessionQueue(
-        songs: List<MediaItem>,
-        index: Int,
-        startPositionMs: Long,
-    ): MediaSession.MediaItemsWithStartPosition? {
-        val song = songs.getOrNull(index) ?: return null
-        val items = listOf(song)
-        return sessionQueue(
-            ListQueue(title = song.mediaMetadata.title?.toString(), items = items),
-            items,
-            0,
-            startPositionMs,
-            suggestions = songs.drop(index + 1),
-        )
+    /** The song at [index] of a car list plays in "Single songs"; the songs after it go to Autoplay. */
+    private suspend fun playSongOnly(songs: List<MediaItem>, index: Int) {
+        if (index !in songs.indices) return
+        playSingle(ListQueue(items = songs, startIndex = index, songOnly = true))
+    }
+
+    /** Hands a one-song start to MusicService, as [playInPodcastQueue] does for an episode. */
+    private suspend fun playSingle(queue: Queue): Nothing {
+        withContext(Dispatchers.Main) { playSingleSong(queue) }
+        throw HandledByService()
     }
 
     private fun drawableUri(

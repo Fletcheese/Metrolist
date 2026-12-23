@@ -596,6 +596,59 @@ class QueueBoard @Inject constructor(
             }
         }
 
+    // ---- Single songs queue (see SingleSongs.kt) ---------------------------------------------
+
+    /** What "Single songs" holds after a start: its title and its songs, the started one first. */
+    class SingleSongStart(val title: String, val songs: List<MediaMetadata>)
+
+    /**
+     * Puts [song] in the "Single songs" queue (making it if there is none, pinned like Podcasts, and
+     * bringing it out of the archive) at 0:00, in place of the song that was current there.
+     * [waiting] is what the player has after its current song when that queue is loaded; null takes
+     * it from the saved queue.
+     */
+    suspend fun startSingleSong(song: MediaMetadata, waiting: List<MediaMetadata>?, title: String): SingleSongStart =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val id = SingleSongs.ID
+                val now = System.currentTimeMillis()
+                val existing = queueDao.getQueueOnce(id)
+                val waitingIds =
+                    waiting?.map { it.id }
+                        ?: existing?.let { SingleSongs.waiting(queueDao.getSongMapsOnce(id).map { map -> map.songId }, it.currentIndex) }
+                        ?: emptyList()
+                ensureSongsExist(listOf(song) + waiting.orEmpty())
+                val songIds = SingleSongs.start(song.id, waitingIds)
+                val queueTitle = existing?.title ?: title
+                if (existing == null) pins.set(id, true)
+                handArchived.set(id, false)
+                queueDao.upsertQueue(
+                    QueueEntity(
+                        id = id,
+                        title = queueTitle,
+                        sourceKey = SingleSongs.SOURCE_KEY,
+                        // Saved in play order; a changed song list has no valid shuffle order.
+                        shuffled = false,
+                        currentIndex = 0,
+                        currentSongId = song.id,
+                        positionMs = 0L,
+                        songCount = songIds.size,
+                        createdAt = existing?.createdAt ?: now,
+                        lastPlayedAt = now,
+                        archived = false,
+                    ),
+                )
+                shuffleOrderFile(id).delete()
+                queueDao.replaceSongMaps(id, songIds.mapIndexed { index, songId -> QueueSongMapEntity(id, songId, index) })
+                writeOriginalOrder(id, songIds)
+                _activeQueueId.value = id
+                markContentChanged(id)
+                markPlaybackChanged(id)
+                nudgeSync(SyncNudge.FLUSH)
+                SingleSongStart(queueTitle, loadSongs(id))
+            }
+        }
+
     /**
      * Takes finished episodes out of the Podcasts queue while it is not in the player (finished in
      * another queue, on another device, or in YouTube). The player's copy is pruned as it plays.
@@ -651,26 +704,56 @@ class QueueBoard @Inject constructor(
      * Settled without a prompt ([PodcastQueue.merge]); the caller then pushes the merged queue.
      * False if there is nothing to merge into (no local queue, or the server's copy is deleted).
      */
-    suspend fun applyPodcastMerge(remote: RemoteQueue): Boolean {
+    suspend fun applyPodcastMerge(remote: RemoteQueue): Boolean =
+        applyMerge(remote) { existing, localIds, remoteIds ->
+            val finished = finishedEpisodes((localIds + remoteIds).distinct()) - setOfNotNull(existing.currentSongId)
+            val merged = PodcastQueue.merge(localIds, remoteIds, finished)
+            val index = merged.indexOf(existing.currentSongId).takeIf { it >= 0 } ?: 0
+            Merged(merged, index, if (merged.getOrNull(index) == existing.currentSongId) existing.positionMs else 0L)
+        }
+
+    /** The same for "Single songs" ([SingleSongs.merge]): the side edited last keeps its song and position. */
+    suspend fun applySingleSongsMerge(remote: RemoteQueue): Boolean =
+        applyMerge(remote) { existing, localIds, remoteIds ->
+            val remoteIndex = remote.playback?.currentIndex?.takeIf { it in remoteIds.indices } ?: 0
+            if ((queueDao.getSyncState(remote.id)?.editedAt ?: 0L) >= remote.editedAt) {
+                Merged(
+                    SingleSongs.merge(localIds, SingleSongs.waiting(remoteIds, remoteIndex)),
+                    existing.currentIndex,
+                    existing.positionMs,
+                )
+            } else {
+                Merged(
+                    SingleSongs.merge(remoteIds, SingleSongs.waiting(localIds, existing.currentIndex)),
+                    remoteIndex,
+                    remote.playback?.positionMs ?: 0L,
+                )
+            }
+        }
+
+    private class Merged(val songIds: List<String>, val index: Int, val positionMs: Long)
+
+    private suspend fun applyMerge(
+        remote: RemoteQueue,
+        merge: suspend (existing: QueueEntity, localIds: List<String>, remoteIds: List<String>) -> Merged,
+    ): Boolean {
         val applied = withContext(Dispatchers.IO) {
             mutex.withLock {
                 val id = remote.id
                 val content = remote.content?.takeUnless { remote.deleted } ?: return@withLock false
                 val existing = queueDao.getQueueOnce(id) ?: return@withLock false
-                val localSongs = loadSongs(id)
-                val localIds = localSongs.map { it.id }
+                val localIds = loadSongs(id).map { it.id }
                 val remoteSongs = content.songs.map { it.toMediaMetadata() }
-                val finished = finishedEpisodes((localIds + remoteSongs.map { it.id }).distinct()) - setOfNotNull(existing.currentSongId)
-                val merged = PodcastQueue.merge(localIds, remoteSongs.map { it.id }, finished)
+                val result = merge(existing, localIds, remoteSongs.map { it.id })
+                val merged = result.songIds
                 ensureSongsExist(remoteSongs)
-                val index = merged.indexOf(existing.currentSongId).takeIf { it >= 0 } ?: 0
                 val baseline = originalOrderBaseline(id)
                 queueDao.upsertQueue(
                     existing.copy(
                         shuffled = false,
-                        currentIndex = index,
-                        currentSongId = merged.getOrNull(index),
-                        positionMs = if (merged.getOrNull(index) == existing.currentSongId) existing.positionMs else 0L,
+                        currentIndex = result.index,
+                        currentSongId = merged.getOrNull(result.index),
+                        positionMs = result.positionMs,
                         songCount = merged.size,
                     ),
                 )

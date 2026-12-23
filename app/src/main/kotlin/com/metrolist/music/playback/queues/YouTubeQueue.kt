@@ -22,6 +22,11 @@ class YouTubeQueue(
      * queue with the radio. Every other start keeps radio and automix songs out of the queue.
      */
     private val isStartRadio: Boolean = false,
+    /**
+     * FletchTunes: the user tapped one song, so what follows it is a suggestion even when
+     * [endpoint] names the list it was shown in (an artist's songs).
+     */
+    private val songOnly: Boolean = false,
 ) : Queue {
     private var continuation: String? = null
     private var retryCount = 0
@@ -39,7 +44,12 @@ class YouTubeQueue(
     private val isSongRadio: Boolean =
         !isStartRadio &&
             endpoint.videoId != null &&
-            (endpoint.playlistId == null || endpoint.playlistId?.startsWith("RDAMVM") == true)
+            (songOnly || endpoint.playlistId == null || endpoint.playlistId?.startsWith("RDAMVM") == true)
+
+    /** Without a song to start with, a song's radio is a mix opened as a playlist, which keeps its own queue. */
+    override val isSingleSong: Boolean = isSongRadio && (preloadItem != null || endpoint.playlistId == null)
+
+    override val singleSong: MediaMetadata? get() = preloadItem
 
     // Set once the pages have moved past what the user started (song radio, or a playlist or
     // album whose panel ran into YouTube's automix).

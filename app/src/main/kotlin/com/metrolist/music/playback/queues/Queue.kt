@@ -29,6 +29,15 @@ interface Queue {
      */
     fun podcastEpisodeToStart(): MediaMetadata? = null
 
+    /**
+     * FletchTunes: true when this start is one song on its own rather than a list. MusicService
+     * plays it in the "Single songs" queue (SingleSongs.kt) instead of making a queue.
+     */
+    val isSingleSong: Boolean get() = false
+
+    /** The song of an [isSingleSong] start, or null if only [getInitialStatus] can say (a bare link). */
+    val singleSong: MediaMetadata? get() = null
+
     suspend fun getInitialStatus(): Status
 
     fun hasNextPage(): Boolean
