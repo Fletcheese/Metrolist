@@ -232,6 +232,7 @@ import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
 import com.metrolist.music.utils.EpisodeMarks
+import com.metrolist.music.utils.YouTubeMarks
 import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.utils.EpisodeReleaseDate
 import com.metrolist.music.utils.EpisodeResumeHints
@@ -357,6 +358,10 @@ class MusicService :
     /** Tells YouTube which episodes were finished here (row 252). */
     @Inject
     lateinit var watchedReporter: WatchedReporter
+
+    /** Counts what was finished in a YouTube app as played (row 252). */
+    @Inject
+    lateinit var youTubeWatchedSync: YouTubeWatchedSync
 
     /** Room-backed id of the currently active parallel queue (see QueueBoard), if any. */
     @Volatile
@@ -1700,6 +1705,7 @@ class MusicService :
                 if (connectivityManager.activeNetwork != null) {
                     runCatching { checkQueuedEpisodesOnYouTube(queueBoard) }
                         .onFailure { Timber.tag(TAG).w(it, "Could not check the queued episodes on YouTube") }
+                    youTubeWatchedSync.readHistory()
                 }
                 watchedReporter.kick()
                 delay(6.hours)
@@ -3439,6 +3445,12 @@ class MusicService :
             ): Boolean =
                 // Once the upload failed the feed plays, and its positions are not the upload's.
                 session.videoId !in failedUploads && withContext(Dispatchers.IO) {
+                    // Row 252: near its end YouTube may call the upload played because of this very
+                    // report. That must not come back as "watched on YouTube".
+                    val swap = adFreeSource.activeSwaps.value.values.firstOrNull { it.videoId == session.videoId }
+                    if (swap != null && currentMediaSeconds * 1000 >= swap.uploadDurationMs * 0.9) {
+                        youTubeAccountKey()?.let { YouTubeMarks.told(it, session.videoId) }
+                    }
                     runCatching {
                         session.sendWatchtime(segments, currentMediaSeconds, realTimeSeconds, playing, final)
                     }.onFailure {

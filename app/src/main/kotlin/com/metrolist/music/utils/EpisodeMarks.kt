@@ -65,8 +65,12 @@ object EpisodeMarks {
         OPEN,
     }
 
+    /**
+     * @param video set when it is played only because YouTube's mark on this video is new: the
+     * episode's own id, or its video version's ([YouTubeMarks]).
+     */
     @Serializable
-    data class Mark(val state: State, val at: Long)
+    data class Mark(val state: State, val at: Long, val video: String? = null)
 
     /** Past this many, the oldest marks are dropped. */
     private const val MAX_MARKS = 2_000
@@ -97,17 +101,21 @@ object EpisodeMarks {
 
     fun state(episodeId: String): State? = marks[episodeId]?.state
 
+    /** Whether it was finished or marked watched in FletchTunes, on any device, and not only on YouTube. */
+    fun finishedInApp(episodeId: String): Boolean = marks[episodeId].let { it?.state == State.FINISHED && it.video == null }
+
     /** Marks [episodeId], and returns the mark it had. */
     fun set(
         episodeId: String,
         state: State,
         at: Long = System.currentTimeMillis(),
+        video: String? = null,
     ): Mark? {
         val before: Mark?
         synchronized(lock) {
             before = marks[episodeId]
             // Always newer than what it replaces, or another device would keep the replaced one.
-            store(marks + (episodeId to Mark(state, maxOf(at, (before?.at ?: 0L) + 1))))
+            store(marks + (episodeId to Mark(state, maxOf(at, (before?.at ?: 0L) + 1), video)))
         }
         _version.update { it + 1 }
         return before

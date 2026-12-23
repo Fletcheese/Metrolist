@@ -57,6 +57,8 @@ data class AdFreeShow(
     val idAndTitleRequired: Boolean = match == AdFreeMatch.EPISODE_NUMBER,
     /** The show's RSS, for release dates only (row 257); [rssUrl] also takes part in matching. */
     val datesRssUrl: String? = rssUrl,
+    /** What the channel is called, for a watch history row that does not carry [channelId]. */
+    val channelName: String = name,
 ) {
     /** The episode number in a feed title, or null. */
     fun feedNumber(feedTitle: String): Int? =
@@ -88,6 +90,7 @@ object AdFreeShows {
             // list under the same artist and must not be swapped.
             feedTitlePattern = Regex("^#\\d+\\s"),
             channelId = "UCSHZKyawb77ixDdsGog4iWA",
+            channelName = "Lex Fridman",
             match = AdFreeMatch.EPISODE_NUMBER,
             translatePositions = true,
             rssUrl = "https://lexfridman.com/feed/podcast/",
@@ -103,6 +106,7 @@ object AdFreeShows {
             artistIds = emptySet(),
             feedTitlePattern = Regex("Intentionally Blank Ep\\.? ?\\d+"),
             channelId = "UC3g-w83Cb5pEAu5UmRrge-A",
+            channelName = "Brandon Sanderson",
             match = AdFreeMatch.TITLE,
             translatePositions = false,
             rssUrl = null,
@@ -139,6 +143,7 @@ object AdFreeShows {
             // Feed titles: "Show 74 - Mania for Subjugation IV".
             feedTitlePattern = Regex("^\\s*Show\\s+\\d{1,3}\\s*[-–—:]"),
             channelId = "UC3RcjbuyF5M1U4R62zjE3hg",
+            channelName = "Dan Carlin",
             match = AdFreeMatch.EPISODE_NUMBER,
             translatePositions = false,
             rssUrl = null,

@@ -1240,6 +1240,7 @@ object YouTube {
     ): Result<PodcastPage> =
         runCatching {
             Timber.d("Fetching podcast with ID: $podcastId")
+            val account = episodesListener?.account()
             val response =
                 innerTube
                     .browse(
@@ -1501,6 +1502,7 @@ object YouTube {
                 }
 
             Timber.d("Parsed episodes: ${episodes.size}")
+            tellEpisodes(account, podcastId, response, episodes.map { it.asSongItem() })
 
             PodcastPage(
                 podcast = podcastItem,
@@ -2202,6 +2204,59 @@ object YouTube {
             )
         }
 
+    /**
+     * FletchTunes (row 252): is given every podcast page and New Episodes answer, with YouTube's
+     * progress for each episode, whoever asked for it. Called on the caller's thread before the
+     * answer is returned.
+     */
+    interface EpisodesListener {
+        /** Names the account now signed in; asked before the request, so a switch meanwhile shows. */
+        fun account(): String?
+
+        /**
+         * @param show the podcast the page is of, or null for New Episodes.
+         * @param signedIn whether YouTube answered as signed in, or null if it does not say.
+         */
+        fun onEpisodes(
+            account: String?,
+            show: String?,
+            signedIn: Boolean?,
+            episodes: List<SongItem>,
+        )
+    }
+
+    @Volatile var episodesListener: EpisodesListener? = null
+
+    private fun tellEpisodes(
+        account: String?,
+        show: String?,
+        response: BrowseResponse,
+        episodes: List<SongItem>,
+    ) {
+        val listener = episodesListener ?: return
+        val signedIn =
+            response.responseContext.serviceTrackingParams
+                ?.firstNotNullOfOrNull { service -> service.params.firstOrNull { it.key == "logged_in" } }
+                ?.let { it.value == "1" }
+        runCatching { listener.onEpisodes(account, show, signedIn, episodes) }
+            .onFailure { Timber.e(it, "Episodes listener failed") }
+    }
+
+    /**
+     * FletchTunes (row 252): the account's YouTube (not YouTube Music) watch history as raw JSON,
+     * the newest page or the one after [continuation]. Read by the app's WatchHistory.
+     */
+    suspend fun watchHistoryJson(continuation: String? = null): Result<String> =
+        runCatching {
+            innerTube
+                .browse(
+                    client = WEB,
+                    browseId = if (continuation == null) "FEhistory" else null,
+                    continuation = continuation,
+                    setLogin = true,
+                ).bodyAsText()
+        }
+
     /** FletchTunes: a WEB_REMIX browse's raw JSON, for the debug-only probes that inspect a response's shape. */
     suspend fun browseRawJson(
         browseId: String,
@@ -2416,7 +2471,11 @@ object YouTube {
      */
     suspend fun newEpisodes(): Result<List<SongItem>> {
         Timber.d("[PODCAST_API] newEpisodes: calling browse with VLRDPN")
-        return runCatching { parseNewEpisodes(browseNewEpisodes()) }
+        return runCatching {
+            val account = episodesListener?.account()
+            val response = browseNewEpisodes()
+            parseNewEpisodes(response).also { tellEpisodes(account, null, response, it) }
+        }
             .also { result ->
                 result.onFailure { e -> Timber.e(e, "[PODCAST_API] newEpisodes FAILED") }
             }
@@ -2435,8 +2494,9 @@ object YouTube {
      */
     suspend fun newEpisodesFeed(): Result<NewEpisodesFeed> =
         runCatching {
+            val account = episodesListener?.account()
             val response = browseNewEpisodes()
-            NewEpisodesFeed(parseNewEpisodesInfo(response), parseNewEpisodes(response))
+            NewEpisodesFeed(parseNewEpisodesInfo(response), parseNewEpisodes(response).also { tellEpisodes(account, null, response, it) })
         }
 
     private suspend fun browseNewEpisodes(): BrowseResponse =

@@ -14,6 +14,7 @@ import com.metrolist.music.playback.queue.QueueBoard
 import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.utils.JsonFile
+import com.metrolist.music.utils.YouTubeMarks
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,7 +31,6 @@ import kotlinx.serialization.builtins.ListSerializer
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -205,13 +205,14 @@ class WatchedReporter @Inject constructor(
 
     private fun account(): String? {
         if (YouTube.cookie.isNullOrBlank() || context.dataStore.get(PauseListenHistoryKey, false)) return null
-        val digest = MessageDigest.getInstance("SHA-256").digest("${YouTube.dataSyncId}|${YouTube.authUser}".toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }.take(16)
+        return youTubeAccountKey()
     }
 
     private suspend fun send(report: WatchedReports.Report): WatchedReports.Sent {
         val videoId = report.videoId
         val account = account() ?: return WatchedReports.Sent.LATER
+        // The mark this makes is ours, not one from a YouTube app.
+        YouTubeMarks.told(account, videoId)
         val result =
             YouTube.registerPlayback(videoId, generateClientPlaybackNonce(), finishing = true) { account == account() }
                 .mapCatching { session ->

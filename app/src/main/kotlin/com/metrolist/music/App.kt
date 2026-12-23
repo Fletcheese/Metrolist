@@ -71,6 +71,9 @@ class App :
     @ApplicationScope
     lateinit var applicationScope: CoroutineScope
 
+    @Inject
+    lateinit var youTubeWatchedSync: dagger.Lazy<com.metrolist.music.playback.YouTubeWatchedSync>
+
     override fun onCreate() {
         super.onCreate()
 
@@ -127,6 +130,9 @@ class App :
 
         ArtistNameAliases.initialize(this)
         com.metrolist.music.utils.EpisodeMarks.attach(File(filesDir, "episode_marks.json"))
+        // Not in a backup: a phone set up from one looks at YouTube's marks afresh.
+        com.metrolist.music.utils.YouTubeMarks.attach(File(noBackupFilesDir, "youtube_marks.json"))
+        youTubeWatchedSync.get().start()
 
         // preferencesDataStore uses filesDir/datastore; proactive mkdir reduces failures on odd ROM states
         try {

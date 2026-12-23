@@ -687,7 +687,8 @@ class QueueBoard @Inject constructor(
             val mark = EpisodeMarks.state(id)
             if (!EpisodeProgress.isPlayed(EpisodeProgress.percent(youtube, row?.playbackPosition, row?.duration, mark, EpisodeResumeHints.isOnYouTube(id)))) continue
             played[id] = when {
-                mark == EpisodeMarks.State.FINISHED -> "finished or marked watched in FletchTunes"
+                EpisodeMarks.finishedInApp(id) -> "finished or marked watched in FletchTunes"
+                mark == EpisodeMarks.State.FINISHED -> EpisodeMarks.get(id)?.video.let { if (it == null || it == id) "watched on YouTube since" else "its video version $it was watched on YouTube" }
                 EpisodeProgress.isPlayed(youtube) -> "YouTube shows it as played"
                 else -> "played to its end in FletchTunes"
             }
@@ -700,7 +701,8 @@ class QueueBoard @Inject constructor(
      * [playedEpisodes], because a removal reaches every device and this one may have no position for
      * an episode that is part-way on another. Where only YouTube says "Played", it is believed for a
      * video YouTube holds, never for a podcast-feed episode (older builds had YouTube show those as
-     * played after half a minute), nor while it is not known which it is.
+     * played after half a minute), nor while it is not known which it is. A mark that appeared on
+     * YouTube since this device first looked is believed for all of them (YouTubeMarks).
      *
      * Until the first clear-out is released on this device ([sweepGate]) only the ones finished or
      * marked watched in the app, so nothing else is taken out here or sent to another device.
@@ -710,7 +712,7 @@ class QueueBoard @Inject constructor(
         val played = playedEpisodes(songIds)
         val removable = played - keptDespiteYouTube(played.keys).keys
         if (evenHeld || sweepGate.isOpen()) return removable
-        return removable.filterKeys { EpisodeMarks.state(it) == EpisodeMarks.State.FINISHED }
+        return removable.filterKeys(EpisodeMarks::finishedInApp)
     }
 
     /** Of [episodeIds], those only YouTube says are played and that stay in the queues, with why. */
@@ -788,7 +790,7 @@ class QueueBoard @Inject constructor(
      */
     suspend fun sweepPlayed(trigger: String) = withContext(Dispatchers.IO) {
         if (!sweepGate.isOpen()) {
-            playedInQueues().filter { EpisodeMarks.state(it.episodeId) != EpisodeMarks.State.FINISHED }.forEach {
+            playedInQueues().filter { !EpisodeMarks.finishedInApp(it.episodeId) }.forEach {
                 Timber.tag(PLAYED_TAG).i("Would remove ${it.episodeId} \"${it.episodeTitle}\" from queue \"${it.queueTitle}\": ${it.reason}${if (it.loaded) " (loaded now, so when playback moves on)" else ""}; held until released")
             }
         }
@@ -1214,12 +1216,19 @@ class QueueBoard @Inject constructor(
                 // Always sent, so the other device can tell "not pinned" from an older client's silence.
                 pinned = id in pins,
                 archived = id in handArchived,
-                episodeMarks = episodes.distinct().mapNotNull { episode -> EpisodeMarks.get(episode)?.let { episode to it } }.toMap(),
+                episodeMarks = episodes.distinct().mapNotNull { episode -> EpisodeMarks.get(episode)?.takeIf(::maySend)?.let { episode to it } }.toMap(),
                 playedDrops = drops?.takeIf { it.result == hash },
             )
             Triple(content, content.hash(), queue.toPlaybackState())
         }
     }
+
+    /**
+     * While the first clear-out is held, a mark that only YouTube's word made stays on this device:
+     * a device that is released, or whose older build cannot tell such a mark from a finish in the
+     * app, would take the episode out and send that back here.
+     */
+    private fun maySend(mark: EpisodeMarks.Mark) = mark.video == null || sweepGate.isOpen()
 
     suspend fun exportPlayback(id: String): PlaybackState? = withContext(Dispatchers.IO) {
         queueDao.getQueueOnce(id)?.toPlaybackState()

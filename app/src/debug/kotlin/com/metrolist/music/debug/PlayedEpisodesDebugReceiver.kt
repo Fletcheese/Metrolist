@@ -11,8 +11,11 @@ import android.content.Intent
 import android.util.Log
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.playback.WatchedReporter
+import com.metrolist.music.playback.YouTubeWatchedSync
 import com.metrolist.music.playback.checkQueuedEpisodesOnYouTube
 import com.metrolist.music.playback.queue.QueueBoard
+import com.metrolist.music.playback.youTubeAccountKey
+import com.metrolist.music.utils.YouTubeMarks
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +42,9 @@ class PlayedEpisodesDebugReceiver : BroadcastReceiver() {
     @Inject
     lateinit var watchedReporter: WatchedReporter
 
+    @Inject
+    lateinit var youTubeWatchedSync: YouTubeWatchedSync
+
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
@@ -51,6 +57,15 @@ class PlayedEpisodesDebugReceiver : BroadcastReceiver() {
                 }
                 val lists = checkQueuedEpisodesOnYouTube(queueBoard)
                 Log.i(TAG, "signedIn=${YouTube.cookie != null}, $lists YouTube lists read; first clear-out ${if (queueBoard.sweepReleased()) "released" else "HELD, nothing goes until released"}")
+                youTubeWatchedSync.readHistory()
+                Log.i(TAG, "watch history: ${youTubeWatchedSync.lastHistory}")
+                youTubeAccountKey()?.let { YouTubeMarks.ledger(it) }?.let { ledger ->
+                    val seen = ledger.readings.values.groupingBy { it.seen }.eachCount()
+                    Log.i(TAG, "YouTube's marks: $seen in ${ledger.shows.size} show(s); OLD ones were there first and do not count by themselves")
+                    ledger.readings.filterValues { it.seen == YouTubeMarks.Seen.NEW }.forEach { (id, reading) ->
+                        Log.i(TAG, "  new: $id ${ledger.uploads[id]?.let { "(video \"${it.title}\") " }.orEmpty()}seen ${java.util.Date(reading.at)}, not there ${java.util.Date(reading.after)}")
+                    }
+                }
                 val played = queueBoard.playedInQueues()
                 Log.i(TAG, "${played.size} played episode(s) in queues")
                 played.forEach {

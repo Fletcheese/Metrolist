@@ -52,7 +52,7 @@ class AdFreeSourceResolver(
     private val shows: EpisodeShowLookup,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val prefs = context.getSharedPreferences("adfree_source_swaps", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private val httpClient by lazy {
         HttpClient(OkHttp) {
@@ -425,6 +425,7 @@ class AdFreeSourceResolver(
 
     companion object {
         private const val TAG = "AdFreeSource"
+        private const val PREFS = "adfree_source_swaps"
         const val OK_LIFETIME_MS = 30L * 24 * 60 * 60 * 1000
         const val MISS_LIFETIME_MS = 60L * 60 * 1000
         const val ERROR_MISS_LIFETIME_MS = 10L * 60 * 1000
@@ -453,6 +454,14 @@ class AdFreeSourceResolver(
 
                 is Stored.Miss -> listOf("MISS", stored.checkedAtMs, stored.lifetimeMs, stored.reason.replace('|', '/')).joinToString("|")
             }
+
+        /** Row 252: the upload found for each feed episode so far, by episode id. */
+        fun storedUploads(context: Context): Map<String, String> =
+            context
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .all
+                .mapNotNull { (id, text) -> (decodeStored(id, text as? String) as? Stored.Ok)?.let { id to it.swap.videoId } }
+                .toMap()
 
         private fun decodeStored(
             episodeId: String,
