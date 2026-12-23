@@ -6689,7 +6689,8 @@ class MusicService :
         }
 
         val currentMetadata = player.currentMediaItem?.metadata
-        if (currentMetadata?.isEpisode == true && player.currentPosition > 0) {
+        // Not the first seconds: the saved place may not have been sought to yet.
+        if (currentMetadata?.isEpisode == true && player.currentPosition >= EpisodeProgress.MIN_SAVED_POSITION_MS) {
             runBlocking(Dispatchers.IO) {
                 database.updatePlaybackPosition(currentMetadata.id, storedPosition(currentMetadata.id, player.currentPosition))
             }
