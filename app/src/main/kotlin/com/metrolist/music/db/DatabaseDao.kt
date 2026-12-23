@@ -1298,6 +1298,10 @@ interface DatabaseDao {
     @Query("SELECT id, playbackPosition, duration FROM song WHERE playbackPosition IS NOT NULL AND id IN (:songIds)")
     fun episodePositions(songIds: List<String>): Flow<List<com.metrolist.music.db.entities.EpisodePosition>>
 
+    /** FletchTunes (row 252): which of [songIds] are podcast episodes. */
+    @Query("SELECT id FROM song WHERE isEpisode = 1 AND id IN (:songIds)")
+    fun episodeIds(songIds: List<String>): List<String>
+
     /**
      * FletchTunes Continue listening: episodes with a saved position, most recently listened first
      * (by the listen history; ones never logged come last). Played ones are filtered by the caller,

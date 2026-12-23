@@ -80,10 +80,11 @@ class PodcastQueueTest {
     }
 
     @Test
-    fun skippedNearTheEndIsFinishedButMidwayIsNot() {
+    fun leftInItsLastSecondsIsFinishedButEarlierIsNot() {
         val hour = 60 * 60 * 1000L
-        assertTrue(PodcastQueue.finishedOnLeave(false, positionMs = hour - 30_000L, durationMs = hour)) // within a minute
-        assertTrue(PodcastQueue.finishedOnLeave(false, positionMs = (hour * 0.96).toLong(), durationMs = hour)) // past 95%
+        assertTrue(PodcastQueue.finishedOnLeave(false, positionMs = hour - 5_000L, durationMs = hour))
+        assertFalse(PodcastQueue.finishedOnLeave(false, positionMs = hour - 5_001L, durationMs = hour))
+        assertFalse(PodcastQueue.finishedOnLeave(false, positionMs = (hour * 0.96).toLong(), durationMs = hour))
         assertFalse(PodcastQueue.finishedOnLeave(false, positionMs = hour / 2, durationMs = hour))
     }
 
@@ -158,7 +159,7 @@ class PodcastQueueTest {
     fun aShowByVoicePlaysItsNewestUnfinishedEpisode() {
         val newestFirst = listOf("new", "mid", "old")
         assertEquals("new", PodcastQueue.showEpisodeToPlay(newestFirst, emptyMap()))
-        assertEquals("mid", PodcastQueue.showEpisodeToPlay(newestFirst, mapOf("new" to 97)))
+        assertEquals("mid", PodcastQueue.showEpisodeToPlay(newestFirst, mapOf("new" to 100)))
         // Part-listened is unfinished: it is the one to resume.
         assertEquals("new", PodcastQueue.showEpisodeToPlay(newestFirst, mapOf("new" to 40)))
     }
@@ -166,7 +167,7 @@ class PodcastQueueTest {
     @Test
     fun aShowWithEveryEpisodeFinishedStillPlaysTheNewest() {
         val ids = listOf("new", "old")
-        assertEquals("new", PodcastQueue.showEpisodeToPlay(ids, mapOf("new" to 100, "old" to 95)))
+        assertEquals("new", PodcastQueue.showEpisodeToPlay(ids, mapOf("new" to 100, "old" to 100)))
         assertEquals(null, PodcastQueue.showEpisodeToPlay(emptyList(), emptyMap()))
     }
 }

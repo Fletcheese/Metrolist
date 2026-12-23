@@ -96,9 +96,16 @@ class EpisodeProgressArtTest {
 
     @Test
     fun playedEpisodeIsWhollyGrey() {
-        val bitmap = draw(side, side, 1f) { art(96) { drawRect(Color.Red) } }
+        val bitmap = draw(side, side, 1f) { art(100) { drawRect(Color.Red) } }
         assertTrue(bitmap.isGrey(5, 100))
         assertTrue(bitmap.isGrey(199, 100))
+    }
+
+    @Test
+    fun nearlyPlayedEpisodeKeepsItsLastPartInColour() {
+        val bitmap = draw(side, side, 1f) { art(96) { drawRect(Color.Red) } }
+        assertTrue(bitmap.isGrey(185, 100))
+        assertEquals(AndroidColor.RED, bitmap.getPixel(198, 100))
     }
 
     @Test

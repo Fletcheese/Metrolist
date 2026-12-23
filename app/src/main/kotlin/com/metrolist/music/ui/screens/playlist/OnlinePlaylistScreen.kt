@@ -146,10 +146,10 @@ fun OnlinePlaylistScreen(
     var isSearching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
 
-    // FletchTunes listened marker and New Episodes "Hide played" filter.
+    // FletchTunes listened marker and the "Hide played" filter of New Episodes and Episodes for Later.
     val episodeProgress by viewModel.episodeProgress.collectAsStateWithLifecycle()
     val hidePlayedEpisodes by viewModel.hidePlayedEpisodes.collectAsStateWithLifecycle()
-    val hidePlayed = viewModel.isNewEpisodes && hidePlayedEpisodes
+    val hidePlayed = isPodcastPlaylist && hidePlayedEpisodes
     // The episode playing now stays listed even once it counts as played, so it doesn't vanish mid-listen.
     val playingId = mediaMetadata?.id
     val visibleSongs =
@@ -163,11 +163,12 @@ fun OnlinePlaylistScreen(
     val hiddenPlayedCount = songs.size - visibleSongs.size
 
     val filteredSongs =
-        remember(visibleSongs, query) {
+        remember(songs, visibleSongs, query) {
             if (query.text.isEmpty()) {
                 visibleSongs.mapIndexed { i, s -> i to s }
             } else {
-                visibleSongs.mapIndexed { i, s -> i to s }.filter {
+                // Searching the list finds played episodes too.
+                songs.mapIndexed { i, s -> i to s }.filter {
                     it.second.title.contains(query.text, true) ||
                         it.second.artists.fastAny { a -> a.name.contains(query.text, true) }
                 }
@@ -281,7 +282,7 @@ fun OnlinePlaylistScreen(
                         }
                     }
 
-                    if (viewModel.isNewEpisodes) {
+                    if (isPodcastPlaylist) {
                         item(key = "hide_played_toggle") {
                             HidePlayedChip(
                                 selected = hidePlayedEpisodes,

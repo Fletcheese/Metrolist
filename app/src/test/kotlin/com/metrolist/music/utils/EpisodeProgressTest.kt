@@ -36,9 +36,18 @@ class EpisodeProgressTest {
     }
 
     @Test
-    fun lastMinuteLocallyCountsAsPlayed() {
-        assertEquals(100, EpisodeProgress.percent(null, 3_550_000L, 3600))
-        assertTrue(EpisodeProgress.isPlayed(EpisodeProgress.percent(null, 3_550_000L, 3600)))
+    fun partPlayedIsNeverPlayedHoweverFarAlong() {
+        assertEquals(98, EpisodeProgress.percent(null, 3_550_000L, 3600))
+        assertEquals(99, EpisodeProgress.percent(null, 3_599_999L, 3600))
+        assertFalse(EpisodeProgress.isPlayed(99))
+        // Audio that runs past the stored (whole seconds) length.
+        assertEquals(99, EpisodeProgress.percent(null, 3_600_400L, 3600))
+    }
+
+    @Test
+    fun savedAtItsFullLengthIsPlayed() {
+        // What DatabaseDao.markEpisodeFinished saves, before and since there were marks.
+        assertTrue(EpisodeProgress.isPlayed(EpisodeProgress.percent(null, 3_600_000L, 3600)))
     }
 
     @Test
@@ -67,12 +76,12 @@ class EpisodeProgressTest {
                 EpisodePosition("local", 4_192_000L, -1),
                 EpisodePosition("localDuration", 900_000L, 3600),
             )
-        assertEquals(mapOf("yt" to 100, "local" to 100, "localDuration" to 25), EpisodeProgress.merge(episodes, local))
+        assertEquals(mapOf("yt" to 100, "local" to 99, "localDuration" to 25), EpisodeProgress.merge(episodes, local))
     }
 
     @Test
     fun unplayedKeepsThePlayingEpisode() {
-        val progress = mapOf("a" to 100, "b" to 40, "c" to 97)
+        val progress = mapOf("a" to 100, "b" to 40, "c" to 100)
         assertEquals(listOf("b", "c", "d"), EpisodeProgress.unplayed(listOf("a", "b", "c", "d"), progress, "c") { it })
     }
 

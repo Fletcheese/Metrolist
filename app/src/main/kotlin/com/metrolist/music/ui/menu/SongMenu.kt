@@ -657,6 +657,7 @@ fun SongMenu(
         item { Spacer(modifier = Modifier.height(12.dp)) }
 
         item {
+            val markWatched = markWatchedMenuItem(song.id, song.song.isEpisode, onDismiss)
             Material3MenuGroup(
                 items =
                     buildList {
@@ -697,6 +698,7 @@ fun SongMenu(
                                 },
                             ),
                         )
+                        markWatched?.let { add(it) }
                         // For episodes, use "Save for later" / "Remove from saved" (Episodes for Later playlist)
                         // For regular songs, use "Add to library"
                         if (song.song.isEpisode) {

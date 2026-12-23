@@ -417,8 +417,10 @@ fun YouTubeSongMenu(
         item { Spacer(modifier = Modifier.height(12.dp)) }
 
         item {
+            val markWatched = markWatchedMenuItem(song.id, song.isEpisode, onDismiss, song.playbackProgressPercent)
             Material3MenuGroup(
                 items = buildList {
+                    markWatched?.let { add(it) }
                     // Save/Remove for Later option for podcast episodes
                     if (song.isEpisode) {
                         if (song.setVideoId != null) {
