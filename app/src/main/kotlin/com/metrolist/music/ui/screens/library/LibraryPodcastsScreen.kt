@@ -9,6 +9,7 @@ import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -82,6 +83,7 @@ import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.component.HideOnScrollFAB
+import com.metrolist.music.ui.component.HidePlayedChip
 import com.metrolist.music.ui.component.LocalMenuState
 import com.metrolist.music.ui.component.Material3MenuGroup
 import com.metrolist.music.ui.component.Material3MenuItemData
@@ -90,6 +92,10 @@ import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.ui.component.episodeProgressLabel
 import com.metrolist.music.ui.menu.SongMenu
+import com.metrolist.music.ui.menu.YouTubeSongMenu
+import com.metrolist.music.utils.EpisodeMarks
+import com.metrolist.music.utils.EpisodeProgress
+import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.utils.joinByBullet
 import com.metrolist.music.utils.episodeProgressPercent
 import com.metrolist.music.utils.makeTimeString
@@ -123,7 +129,19 @@ fun LibraryPodcastsScreen(
     val (sortDescending, onSortDescendingChange) = rememberPreference(SongSortDescendingKey, true)
 
     val subscribedChannels by viewModel.subscribedChannels.collectAsStateWithLifecycle()
-    val downloadedEpisodes by viewModel.downloadedEpisodes.collectAsStateWithLifecycle()
+    val allDownloadedEpisodes by viewModel.downloadedEpisodes.collectAsStateWithLifecycle()
+    val hidePlayedEpisodes by viewModel.hidePlayedEpisodes.collectAsStateWithLifecycle()
+    val marksVersion by EpisodeMarks.version.collectAsStateWithLifecycle()
+    val hintsVersion by EpisodeResumeHints.version.collectAsStateWithLifecycle()
+    val playingId = mediaMetadata?.id
+    val downloadedEpisodes =
+        remember(allDownloadedEpisodes, hidePlayedEpisodes, marksVersion, hintsVersion, playingId) {
+            if (!hidePlayedEpisodes) {
+                allDownloadedEpisodes
+            } else {
+                allDownloadedEpisodes.filter { it.id == playingId || !EpisodeProgress.isPlayed(it.song.episodeProgressPercent()) }
+            }
+        }
     val savedEpisodes by viewModel.savedEpisodes.collectAsStateWithLifecycle()
     val sePlaylist by viewModel.sePlaylist.collectAsStateWithLifecycle()
     val podcastChannels by viewModel.podcastChannels.collectAsStateWithLifecycle()
@@ -251,19 +269,24 @@ fun LibraryPodcastsScreen(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            if (entry.item.id == mediaMetadata?.id) {
-                                                playerConnection.togglePlayPause()
-                                            } else {
-                                                // Playback resumes from the same merged position the bar shows.
-                                                playerConnection.playQueue(
-                                                    ListQueue(
-                                                        title = continueListeningStr,
-                                                        items = listOf(entry.item.toMediaItem()),
-                                                    ),
-                                                )
-                                            }
-                                        }.animateItem(),
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (entry.item.id == mediaMetadata?.id) {
+                                                    playerConnection.togglePlayPause()
+                                                } else {
+                                                    // Playback resumes from the same merged position the bar shows.
+                                                    playerConnection.playQueue(
+                                                        ListQueue(
+                                                            title = continueListeningStr,
+                                                            items = listOf(entry.item.toMediaItem()),
+                                                        ),
+                                                    )
+                                                }
+                                            },
+                                            onLongClick = {
+                                                menuState.show { YouTubeSongMenu(entry.item, menuState::dismiss) }
+                                            },
+                                        ).animateItem(),
                             )
                         }
                     }
@@ -431,6 +454,14 @@ fun LibraryPodcastsScreen(
                         }
                     }
 
+                    item(key = "hide_played_toggle") {
+                        HidePlayedChip(
+                            selected = hidePlayedEpisodes,
+                            hiddenCount = allDownloadedEpisodes.size - downloadedEpisodes.size,
+                            onClick = { viewModel.setHidePlayedEpisodes(!hidePlayedEpisodes) },
+                        )
+                    }
+
                     itemsIndexed(
                         items = downloadedEpisodes,
                         key = { index, item -> "${item.song.id}_$index" },
@@ -494,7 +525,7 @@ fun LibraryPodcastsScreen(
                         )
                     }
 
-                    if (downloadedEpisodes.isEmpty()) {
+                    if (allDownloadedEpisodes.isEmpty()) {
                         item(key = "empty") {
                             Box(
                                 modifier =

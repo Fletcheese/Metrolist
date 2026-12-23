@@ -12,13 +12,18 @@ import com.metrolist.music.models.MediaMetadata
  * FletchTunes: how far a podcast episode has been listened to, merging YouTube's own
  * playbackProgress (which covers listening in the YouTube / YouTube Music apps) with the position
  * FletchTunes saved locally. The furthest of the two wins.
+ *
+ * "Played" (row 252) has one meaning everywhere: the label, the grey artwork, "Hide played",
+ * Continue listening, the queues, voice and resuming. An episode is played when YouTube shows it
+ * played (its progress is then 100), when it played to its end here, or when it was marked watched
+ * ([EpisodeMarks]). However far along it is otherwise, it is part-played and stays.
  */
 object EpisodeProgress {
-    /** An episode at or past this percentage counts as played (YouTube marks "Played" near the end too). */
-    const val PLAYED_PERCENT = 95
+    /** What YouTube reports for an episode it labels "Played", and what a finished one here reads as. */
+    const val PLAYED_PERCENT = 100
 
-    /** Local positions within this much of the end also count as played (outros, ad tails). */
-    private const val PLAYED_REMAINING_MS = 60_000L
+    /** The most an episode that is not played can show. */
+    private const val MAX_UNPLAYED = PLAYED_PERCENT - 1
 
     /**
      * Merged 0-100 progress, or null when neither source has anything.
@@ -26,14 +31,22 @@ object EpisodeProgress {
      * @param youtubePercent YouTube's playbackProgress percentage, if the browse response had one.
      * @param localPositionMs the saved local playback position in milliseconds.
      * @param durationSeconds the episode length in seconds (YouTube's or the local row's).
+     * @param mark what was done with the episode here ([EpisodeMarks]), which settles played or not.
      */
     fun percent(
         youtubePercent: Int?,
         localPositionMs: Long?,
         durationSeconds: Int?,
+        mark: EpisodeMarks.State? = null,
     ): Int? {
+        if (mark == EpisodeMarks.State.FINISHED) return PLAYED_PERCENT
         val local = localPercent(localPositionMs, durationSeconds)
-        return listOfNotNull(youtubePercent?.coerceIn(0, 100), local).maxOrNull()
+        val youtube = youtubePercent?.coerceIn(0, PLAYED_PERCENT)
+        if (mark == EpisodeMarks.State.KEPT) {
+            // Being listened to again: YouTube's "Played" is from the last time.
+            return listOfNotNull(youtube?.takeIf { it < PLAYED_PERCENT }, local?.coerceAtMost(MAX_UNPLAYED)).maxOrNull()
+        }
+        return listOfNotNull(youtube, local).maxOrNull()
     }
 
     fun isPlayed(percent: Int?): Boolean = percent != null && percent >= PLAYED_PERCENT
@@ -54,7 +67,8 @@ object EpisodeProgress {
 
     /**
      * Live progress of the playing [metadata], or null for a song, for a position too short to
-     * save (the player starts at 0 and then seeks to the saved position) and for under 1%.
+     * save (the player starts at 0 and then seeks to the saved position) and for under 1%. Never
+     * "played": that is settled when it ends.
      */
     fun playing(
         metadata: MediaMetadata?,
@@ -63,7 +77,7 @@ object EpisodeProgress {
     ): Playing? {
         if (metadata == null || !metadata.isEpisode || positionMs < MIN_SAVED_POSITION_MS) return null
         val durationSeconds = if (durationMs > 0) (durationMs / 1000).toInt() else metadata.duration
-        return localPercent(positionMs, durationSeconds)?.takeIf { it > 0 }?.let { Playing(metadata.id, it) }
+        return localPercent(positionMs, durationSeconds)?.coerceAtMost(MAX_UNPLAYED)?.takeIf { it > 0 }?.let { Playing(metadata.id, it) }
     }
 
     /** What a queue row shows: the player's own position for the playing episode, else the merged progress. */
@@ -112,6 +126,7 @@ object EpisodeProgress {
     fun merge(
         episodes: List<Ref>,
         local: List<EpisodePosition>,
+        mark: (String) -> EpisodeMarks.State? = EpisodeMarks::state,
     ): Map<String, Int> {
         val byId = local.associateBy { it.id }
         return episodes
@@ -120,7 +135,9 @@ object EpisodeProgress {
                 percent(
                     youtubePercent = episode.youtubePercent,
                     localPositionMs = row?.playbackPosition,
-                    durationSeconds = episode.durationSeconds?.takeIf { it > 0 } ?: row?.duration,
+                    // The stored length first: a finished episode is saved at exactly that length.
+                    durationSeconds = row?.duration?.takeIf { it > 0 } ?: episode.durationSeconds,
+                    mark = mark(episode.id),
                 )?.let { episode.id to it }
             }.toMap()
     }
@@ -140,8 +157,10 @@ object EpisodeProgress {
         if (positionMs == null || positionMs <= 0) return null
         if (durationSeconds == null || durationSeconds <= 0) return null
         val durationMs = durationSeconds * 1000L
-        // Long episodes: a minute of outro left is "played", but never for a sub-two-minute clip.
-        if (durationMs > 2 * PLAYED_REMAINING_MS && positionMs >= durationMs - PLAYED_REMAINING_MS) return 100
-        return ((positionMs * 100) / durationMs).toInt().coerceIn(0, 100)
+        // Exactly the stored length is what DatabaseDao.markEpisodeFinished saves (so episodes
+        // finished before there were marks still count). A position past it is not: stored lengths
+        // are whole seconds and can fall short of the audio.
+        if (positionMs == durationMs) return PLAYED_PERCENT
+        return ((positionMs * 100) / durationMs).toInt().coerceIn(0, MAX_UNPLAYED)
     }
 }

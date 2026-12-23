@@ -345,8 +345,10 @@ fun QueueMenu(
 
         // Play next / Add to queue
         item {
+            val markWatched = markWatchedMenuItem(mediaMetadata.id, isEpisode, onDismiss)
             Material3MenuGroup(
                 items = listOfNotNull(
+                    markWatched,
                     Material3MenuItemData(
                         title = { Text(text = stringResource(R.string.play_next)) },
                         description = { Text(text = stringResource(R.string.play_next_desc)) },

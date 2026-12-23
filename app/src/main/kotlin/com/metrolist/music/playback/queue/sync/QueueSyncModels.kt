@@ -6,8 +6,10 @@
 package com.metrolist.music.playback.queue.sync
 
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.queue.PlayedDrops
 import com.metrolist.music.playback.queue.originalOrderForHash
 import com.metrolist.music.playback.queue.realOrderOf
+import com.metrolist.music.utils.EpisodeMarks
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
@@ -65,6 +67,14 @@ data class QueueContent(
      */
     val pinned: Boolean? = null,
     val archived: Boolean? = null,
+    /**
+     * Row 252: what was done with this queue's episodes, and with those taken out of it as played
+     * (EpisodeMarks), so every device agrees which count as played; the newer mark wins. Neither
+     * this nor [playedDrops] is an edit, so neither is in the hash; older clients drop both.
+     */
+    val episodeMarks: Map<String, EpisodeMarks.Mark>? = null,
+    /** Row 252: set when the latest change only took played episodes out. */
+    val playedDrops: PlayedDrops? = null,
 )
 
 /** Where a queue is up to. Newest wins; never a conflict. */

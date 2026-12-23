@@ -52,14 +52,16 @@ object PodcastQueue {
 
     /**
      * Whether an episode counts as finished when playback leaves it: it played through to the next
-     * item or the end ([playedThrough]), or it was left at the listened marker's "Played" (95% or
-     * more, or within a minute of the end of a long episode).
+     * item or the end ([playedThrough]), or it was left in its last few seconds. Skipping on from
+     * anywhere earlier leaves it part-played (row 252).
      */
     fun finishedOnLeave(playedThrough: Boolean, positionMs: Long, durationMs: Long): Boolean {
         if (playedThrough) return true
-        if (durationMs <= 0) return false
-        return EpisodeProgress.isPlayed(EpisodeProgress.percent(null, positionMs, (durationMs / 1000).toInt()))
+        return durationMs > 0 && positionMs >= durationMs - FINISHED_REMAINING_MS
     }
+
+    /** Leaving an episode with no more than this left counts as finishing it. */
+    const val FINISHED_REMAINING_MS = 5_000L
 
     /**
      * A sync conflict on the Podcasts queue, settled without asking: the server's episodes, with
@@ -82,7 +84,7 @@ object PodcastQueue {
 
     /**
      * A voice request that names a show rather than an episode: the newest episode not yet
-     * listened to (the listened marker's 95% / last-minute rule, merged with YouTube's progress).
+     * played (EpisodeProgress, merged with YouTube's progress).
      * [episodeIds] is the show's list as YouTube gives it, newest first. If every episode is
      * finished, the newest plays, so the request still does something.
      */

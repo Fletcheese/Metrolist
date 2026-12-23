@@ -312,6 +312,21 @@ class InnerTube(
             return true
         }
 
+        /**
+         * FletchTunes (row 252): reports the whole video as watched, ending a second short of its
+         * length, as yt-dlp's --mark-watched does. False when nothing was sent.
+         */
+        suspend fun markWatched(): Boolean {
+            val end = ((lengthSeconds ?: return false) - 1).takeIf { it > 0 }?.toDouble() ?: return false
+            return sendWatchtime(
+                segments = listOf(0.0 to end),
+                currentMediaSeconds = end,
+                realTimeSeconds = end,
+                playing = false,
+                final = true,
+            )
+        }
+
         private fun secs(value: Double) = String.format(Locale.US, "%.3f", value.coerceAtLeast(0.0))
     }
 
