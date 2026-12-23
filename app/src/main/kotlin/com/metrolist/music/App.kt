@@ -126,6 +126,7 @@ class App :
         appInitialized = true
 
         ArtistNameAliases.initialize(this)
+        com.metrolist.music.utils.EpisodeMarks.attach(File(filesDir, "episode_marks.json"))
 
         // preferencesDataStore uses filesDir/datastore; proactive mkdir reduces failures on odd ROM states
         try {

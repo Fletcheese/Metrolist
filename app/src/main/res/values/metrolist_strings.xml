@@ -1108,4 +1108,8 @@
     <string name="sponsorblock_category_outro_desc">End cards and credits</string>
     <string name="sponsorblock_category_preview">Preview or recap</string>
     <string name="sponsorblock_category_preview_desc">Clips of what is coming up, or a recap of earlier episodes</string>
+    <!-- FletchTunes: mark a podcast episode as watched -->
+    <string name="mark_watched">Mark watched</string>
+    <string name="mark_watched_desc">Hide it and take it out of your queues</string>
+    <string name="marked_watched">Marked watched</string>
 </resources>

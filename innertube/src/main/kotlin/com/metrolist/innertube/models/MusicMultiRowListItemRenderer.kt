@@ -33,14 +33,23 @@ data class MusicMultiRowListItemRenderer(
         /**
          * Reads a 0-100 percentage from a playbackProgress element: the first numeric field whose
          * name contains "percent" (or "value", which older parsers assumed), else 100 when the
-         * progress text says "Played".
+         * progress text itself says "Played". Rows also carry a "playedText" template, the label to
+         * show once the episode is played; that says nothing about this one.
          */
         fun percent(element: JsonElement?): Int? {
             if (element == null) return null
             findNumber(element)?.let { return it.coerceIn(0.0, 100.0).toInt() }
-            if (texts(element).any { it.trim().equals("Played", ignoreCase = true) }) return 100
+            if (progressTexts(element).any { it.trim().equals("Played", ignoreCase = true) }) return 100
             return null
         }
+
+        private fun progressTexts(element: JsonElement): List<String> =
+            when (element) {
+                is JsonObject ->
+                    element.entries.flatMap { (key, value) -> if (key == "playbackProgressText") texts(value) else progressTexts(value) }
+                is JsonArray -> element.flatMap { progressTexts(it) }
+                else -> emptyList()
+            }
 
         private fun findNumber(element: JsonElement): Double? =
             when (element) {

@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 /**
@@ -29,7 +28,7 @@ fun MusicDatabase.episodeProgress(episodes: List<EpisodeProgress.Ref>): Flow<Map
     return if (episodes.isEmpty()) {
         flowOf(emptyMap())
     } else {
-        episodePositions(episodes.map { it.id }).map { rows -> EpisodeProgress.merge(episodes, rows) }
+        combine(episodePositions(episodes.map { it.id }), EpisodeMarks.version) { rows, _ -> EpisodeProgress.merge(episodes, rows) }
     }
 }
 
@@ -44,14 +43,18 @@ fun MusicDatabase.queueEpisodeProgress(items: List<MediaMetadata>): Flow<Map<Str
     val ids = EpisodeProgress.queueRefs(items) { null }.map { it.id }
     if (ids.isEmpty()) return flowOf(emptyMap())
     val positions = combine(ids.chunked(QUERY_IDS).map { episodePositions(it) }) { it.toList().flatten() }
-    return combine(positions, EpisodeResumeHints.version) { rows, _ ->
+    return combine(positions, EpisodeResumeHints.version, EpisodeMarks.version) { rows, _, _ ->
         EpisodeProgress.merge(EpisodeProgress.queueRefs(items, EpisodeResumeHints::youtubePercent), rows)
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 }
 
 /** FletchTunes (row 261): merged progress of a stored episode, or null for a song. */
 fun SongEntity.episodeProgressPercent(): Int? =
-    if (isEpisode) EpisodeProgress.percent(EpisodeResumeHints.youtubePercent(id), playbackPosition, duration) else null
+    if (isEpisode) {
+        EpisodeProgress.percent(EpisodeResumeHints.youtubePercent(id), playbackPosition, duration, EpisodeMarks.state(id))
+    } else {
+        null
+    }
 
 /**
  * FletchTunes: YouTube's playbackProgress for the episodes the lists have shown, kept in memory so
@@ -69,7 +72,10 @@ object EpisodeResumeHints {
     fun remember(episodes: List<EpisodeProgress.Ref>) {
         var changed = false
         episodes.forEach { episode ->
-            episode.youtubePercent?.let { if (youtubePercent.put(episode.id, it) != it) changed = true }
+            episode.youtubePercent?.let {
+                if (youtubePercent.put(episode.id, it) != it) changed = true
+                EpisodeMarks.settle(episode.id, it)
+            }
         }
         if (changed) _version.update { it + 1 }
     }
