@@ -194,6 +194,8 @@ class QueueBoard @Inject constructor(
                 ),
             )
             seenPlaylistFile(id).delete()
+            // These are all its own songs; suggestions are written down as they join.
+            suggestedSongsFile(id).write(SuggestedSongs(complete = true))
             queueDao.replaceSongMaps(id, items.toSongMaps(id))
             // Row 201: [items] are in their real order, which is the order the queue was made in.
             writeOriginalOrder(id, items.map { it.id })
@@ -222,6 +224,10 @@ class QueueBoard @Inject constructor(
         // Row 260: false when a playlist added songs to a paused queue. Nobody played it here, so
         // this device's position must not go out as the newest and pull another device back.
         played: Boolean = true,
+        // Autoplay suggestions that began to play, and songs put in by hand, since the last save
+        // (see SuggestedSongs.kt).
+        startedSuggestions: List<String> = emptyList(),
+        chosenSongs: Set<String> = emptySet(),
     ) =
         withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -233,6 +239,9 @@ class QueueBoard @Inject constructor(
                 val oldIds = queueDao.getSongMapsOnce(id).map { it.songId }
                 val oldOrder = if (old?.shuffled == true) readShuffleOrder(id) else null
                 val oldHash = currentHash(id)
+                val oldSuggested = suggestedSongsFile(id).read()
+                val suggested = (oldSuggested ?: SuggestedSongs()).afterEdit(oldIds, items.map { it.id }, startedSuggestions, chosenSongs)
+                if (suggested != (oldSuggested ?: SuggestedSongs())) suggestedSongsFile(id).write(suggested)
                 queueDao.replaceSongMaps(id, items.toSongMaps(id))
                 if (shuffled != null) {
                     queueDao.updateShuffled(id, shuffled)
@@ -408,6 +417,7 @@ class QueueBoard @Inject constructor(
             shuffleOrderFile(id).delete()
             originalOrderFile(id).delete()
             seenPlaylistFile(id).delete()
+            suggestedSongsPath(id).delete()
             playedDropsPath(id).delete()
             pins.set(id, false)
             handArchived.set(id, false)
@@ -534,6 +544,41 @@ class QueueBoard @Inject constructor(
             }
         }
     }
+
+    /**
+     * Which of queue [id]'s songs joined it as Autoplay suggestions, in a small file beside the
+     * order files; null for a queue from before that was kept.
+     */
+    suspend fun suggestedSongs(id: String): SuggestedSongs? = withContext(Dispatchers.IO) {
+        mutex.withLock { suggestedSongsFile(id).read() }
+    }
+
+    /**
+     * Play on an album or playlist whose own songs have finished: queue [id], not the one in the
+     * player, keeps the songs at [places] (play order, see [planRestart]) and is at the first of them.
+     */
+    suspend fun restartWith(id: String, places: List<Int>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val queue = queueDao.getQueueOnce(id) ?: return@withLock
+            val before = queueDao.getSongMapsOnce(id).map { it.songId }
+            if (places.isEmpty() || places.any { it !in before.indices }) return@withLock
+            val after = places.map { before[it] }
+            val order = if (queue.shuffled) readShuffleOrder(id)?.takeIf { it.size == before.size } else null
+            val suggested = suggestedSongsFile(id).read()
+            writeSongs(
+                queue.copy(currentIndex = 0, currentSongId = after.first(), positionMs = 0L),
+                after,
+                order?.let { saved -> realPositionsOf(places.map { saved[it] }) },
+            )
+            if (suggested != null) suggestedSongsFile(id).write(suggested.afterEdit(before, after))
+            if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
+            markPlaybackChanged(id)
+        }
+    }
+
+    private fun suggestedSongsPath(id: String) = File(File(context.filesDir, "queue_suggested_songs"), id)
+
+    private fun suggestedSongsFile(id: String) = JsonFile(suggestedSongsPath(id), SuggestedSongs.serializer())
 
     private fun seenPlaylistFile(id: String) = File(File(context.filesDir, "queue_playlist_seen"), id)
 
@@ -1218,6 +1263,7 @@ class QueueBoard @Inject constructor(
                 archived = id in handArchived,
                 episodeMarks = episodes.distinct().mapNotNull { episode -> EpisodeMarks.get(episode)?.takeIf(::maySend)?.let { episode to it } }.toMap(),
                 playedDrops = drops?.takeIf { it.result == hash },
+                suggestedSongs = suggestedSongsFile(id).read(),
             )
             Triple(content, content.hash(), queue.toPlaybackState())
         }
@@ -1293,6 +1339,7 @@ class QueueBoard @Inject constructor(
                 shuffleOrderFile(id).delete()
                 originalOrderFile(id).delete()
                 seenPlaylistFile(id).delete()
+                suggestedSongsPath(id).delete()
                 playedDropsPath(id).delete()
                 pins.set(id, false)
                 handArchived.set(id, false)
@@ -1354,6 +1401,8 @@ class QueueBoard @Inject constructor(
             // Row 201: the server's original order when it has one; from an older client (which
             // drops it) this device's own, brought up to date with the new songs.
             maintainOriginalOrder(id, originalBaseline, preferred = content.originalOrder)
+            // An older client drops this, and may have added suggestions of its own.
+            (content.suggestedSongs ?: suggestedSongsFile(id).read()?.copy(complete = false))?.let { suggestedSongsFile(id).write(it) }
             val hash = content.hash()
             queueDao.upsertSyncState(
                 (state ?: QueueSyncEntity(queueId = id)).copy(

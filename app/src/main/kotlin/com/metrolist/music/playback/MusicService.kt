@@ -214,6 +214,7 @@ import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.PlayerPlace
 import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queue.SingleSongs
+import com.metrolist.music.playback.queue.SuggestedSongs
 import com.metrolist.music.playback.queue.alarmIsSilent
 import com.metrolist.music.playback.queue.alarmSongChoices
 import com.metrolist.music.playback.queue.WatchedUndo
@@ -221,7 +222,9 @@ import com.metrolist.music.playback.queue.isAlbumKey
 import com.metrolist.music.playback.queue.isPlaylistKey
 import com.metrolist.music.playback.queue.planAlarmStart
 import com.metrolist.music.playback.queue.planLinkedStart
+import com.metrolist.music.playback.queue.planRestart
 import com.metrolist.music.playback.queue.startAlarm
+import com.metrolist.music.playback.queue.suggestionPlaces
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -816,6 +819,11 @@ class MusicService :
 
     /** Player index of [pendingAutoplayItem], or -1. Read by the Queue sheet. */
     val pendingAutoplayIndex = MutableStateFlow(-1)
+
+    // For the next save of the queue (SuggestedSongs.kt): suggestions that began to play, so they
+    // are saved with it from now on, and songs put in it by hand, which are its own.
+    private val startedSuggestions = mutableListOf<String>()
+    private val chosenSongs = mutableSetOf<String>()
 
     // The queue whose continuation pages feed the Autoplay list (a single-song radio).
     private var autoplaySource: Queue? = null
@@ -2366,6 +2374,8 @@ class MusicService :
         activeQueueBoardId = null
         val generation = ++boardQueueGeneration
 
+        startedSuggestions.clear()
+        chosenSongs.clear()
         // Suggestions belong to the queue being replaced. A cold-start restore keeps the
         // Autoplay list that onCreate() read back from persistent_automix.data.
         pendingAutoplayItem = null
@@ -2626,6 +2636,8 @@ class MusicService :
         recordActiveQueuePlayback()
         activeQueueBoardId = null
         val generation = ++boardQueueGeneration
+        startedSuggestions.clear()
+        chosenSongs.clear()
         pendingAutoplayItem = null
         pendingAutoplayIndex.value = -1
         autoplaySource = null
@@ -2913,7 +2925,7 @@ class MusicService :
      * the queue. Must run on the main thread.
      */
     private fun maybePromoteAutoplay() {
-        if (!playerInitialized.value || player.mediaItemCount == 0) return
+        if (!playerInitialized.value || player.mediaItemCount == 0 || restartingQueue) return
         if (pendingAutoplayItem != null) {
             refreshPendingAutoplayIndex()
             if (pendingAutoplayItem != null) return
@@ -2978,6 +2990,7 @@ class MusicService :
             return
         }
 
+        chosenSongs += items.map { it.mediaId }
         if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
             val itemIds = items.map { it.mediaId }.toSet()
             val indicesToRemove = mutableListOf<Int>()
@@ -3082,6 +3095,7 @@ class MusicService :
         }
         // The user's songs always go ahead of Autoplay suggestions (FletchTunes).
         demotePendingAutoplay()
+        chosenSongs += items.map { it.mediaId }
         if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
             val itemIds = items.map { it.mediaId }.toSet()
             val indicesToRemove = mutableListOf<Int>()
@@ -3688,6 +3702,7 @@ class MusicService :
         // The waiting Autoplay suggestion has started: from here on it is a played song, and
         // onEvents() promotes the next suggestion behind it.
         if (pendingAutoplayItem != null && mediaItem?.mediaId == pendingAutoplayItem?.mediaId) {
+            mediaItem?.mediaId?.let { startedSuggestions += it }
             pendingAutoplayItem = null
             pendingAutoplayIndex.value = -1
         }
@@ -3996,8 +4011,9 @@ class MusicService :
             }
         }
         if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) && !events.contains(EVENT_TIMELINE_CHANGED)) {
-            // Keeps each queue's "song N of M" current as it plays through.
-            recordActiveQueuePlayback()
+            // Keeps each queue's "song N of M" current as it plays through. A suggestion that has
+            // just started is saved with the queue from now on, marked as one.
+            if (startedSuggestions.isEmpty()) recordActiveQueuePlayback() else syncActiveQueueToBoard()
         } else if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying) {
             recordActiveQueuePlayback()
             // Queue sync: a pause is when another device is most likely to pick the queue up.
@@ -5595,6 +5611,8 @@ class MusicService :
             }
         activeQueueBoardId = null
         val generation = ++boardQueueGeneration
+        startedSuggestions.clear()
+        chosenSongs.clear()
         pendingAutoplayItem = null
         pendingAutoplayIndex.value = -1
         autoplaySource = null
@@ -5899,8 +5917,9 @@ class MusicService :
     }
 
     /**
-     * Carries on with the queue of playlist [link] at its saved song and position. [shuffle] turns
-     * shuffle on for the rest if it is off; a shuffled queue keeps its order. [tapped] starts that
+     * Carries on with the queue of playlist [link] at its saved song and position, or from its first
+     * song if its own songs have finished ([planRestart]). [shuffle] turns shuffle on for the rest
+     * if it is off; a shuffled queue keeps its order. [tapped] starts that
      * song instead, adding it if the queue lacks it. [source] is the playlist as it is now, for the
      * songs of a playlist this device cannot watch. [keepShuffle]: a tapped song leaves shuffle on.
      * False, with nothing done, if the playlist has no queue. Main thread.
@@ -5917,12 +5936,13 @@ class MusicService :
         if (isListenTogetherGuest()) return false
         val sourceItems = (source as? ListQueue)?.items.orEmpty()
         val queue = playlistQueues.find(link, sourceItems.map { it.mediaId }) ?: return false
+        val ownSongs = if (tapped == null) playlistQueues.ownSongs(queue.id, link, sourceItems.map { it.mediaId }) else emptyList()
         val casting = castConnectionHandler?.isCasting?.value == true
         val resumed =
             if (activeQueueBoardId == queue.id && player.mediaItemCount > 0 && !(casting && tapped != null)) {
-                resumeLoadedQueue(shuffle, tapped, keepShuffle)
+                resumeLoadedQueue(queue.id, source, shuffle, tapped, keepShuffle, ownSongs)
             } else {
-                loadLinkedQueue(queue, shuffle, tapped, keepShuffle)
+                loadLinkedQueue(queue, source, shuffle, tapped, keepShuffle, ownSongs)
             }
         if (!resumed) return false
         Timber.tag(TAG).d("Playlist link: ${link.key} carries on in queue ${queue.id} (shuffle=$shuffle, tapped=${tapped?.mediaId})")
@@ -5933,7 +5953,14 @@ class MusicService :
     }
 
     /** [resumeLinkedPlaylist] for the queue already in the player. */
-    private suspend fun resumeLoadedQueue(shuffle: Boolean, tapped: MediaItem?, keepShuffle: Boolean): Boolean {
+    private suspend fun resumeLoadedQueue(
+        id: String,
+        source: Queue,
+        shuffle: Boolean,
+        tapped: MediaItem?,
+        keepShuffle: Boolean,
+        ownSongs: List<String>,
+    ): Boolean {
         if (tapped != null) {
             fun tappedIndex() = userSongIndices().firstOrNull { player.getMediaItemAt(it).mediaId == tapped.mediaId }
             if (tappedIndex() == null) appendToLoadedQueue(listOf(tapped))
@@ -5947,10 +5974,24 @@ class MusicService :
             player.playWhenReady = true
             return true
         }
-        if (com.metrolist.music.playback.queue.queueHasEnded(player)) {
-            // Played to its end: from the top (row 198).
-            com.metrolist.music.playback.queue.seekToQueueStart(player, playOrderIndices())
-            kotlinx.coroutines.yield()
+        if (startedSuggestions.isNotEmpty()) syncActiveQueueToBoard()
+        awaitBoardWrites()
+        val suggested = queueBoard.suggestedSongs(id)
+        // Something else was started meanwhile: that wins.
+        if (activeQueueBoardId != id || player.mediaItemCount == 0) return true
+        val order = playOrderIndices()
+        val finished =
+            planRestart(
+                songs = order.map { player.getMediaItemAt(it).mediaId },
+                currentIndex = order.indexOf(player.currentMediaItemIndex),
+                positionMs = player.currentPosition,
+                suggested = suggested,
+                listed = ownSongs,
+            ) != null
+        // Played to its end is finished too: from the top (row 198).
+        if (finished || com.metrolist.music.playback.queue.queueHasEnded(player)) {
+            restartLoadedQueue(id, suggested, ownSongs)
+            followWithSuggestionsOf(source)
         }
         if (shuffle && !player.shuffleModeEnabled) {
             demotePendingAutoplay()
@@ -5966,23 +6007,86 @@ class MusicService :
         return true
     }
 
+    /** True while [restartLoadedQueue] takes songs out: it saves the queue itself. */
+    private var restartingQueue = false
+
+    /**
+     * Starts the queue in the player again from its first own song and takes out the suggestions of
+     * its last run, each in its own main-thread turn (the row 194 crash). Those that never played
+     * stay in the Autoplay list. Saved once, at the end. Main thread.
+     */
+    private suspend fun restartLoadedQueue(id: String, suggested: SuggestedSongs?, ownSongs: List<String>) {
+        fun order() = playOrderIndices()
+        fun ids(order: List<Int>) = order.map { player.getMediaItemAt(it).mediaId }
+        restartingQueue = true
+        try {
+            demotePendingAutoplay()
+            kotlinx.coroutines.yield()
+            var left = suggested
+            val playOrder = order()
+            val suggestions = suggestionPlaces(ids(playOrder), left, ownSongs)
+            val own = playOrder.filterIndexed { place, _ -> place !in suggestions }.ifEmpty { playOrder }
+            if (activeQueueBoardId != id || !com.metrolist.music.playback.queue.seekToQueueStart(player, own)) return
+            Timber.tag(TAG).d("Queue $id has finished: from its first song, without ${suggestions.size} suggestion(s)")
+            kotlinx.coroutines.yield()
+            while (activeQueueBoardId == id) {
+                val now = order()
+                val songs = ids(now)
+                val place = suggestionPlaces(songs, left, ownSongs).maxOrNull() ?: break
+                if (now[place] == player.currentMediaItemIndex) break
+                left = left?.let { it.copy(songs = it.songs + (songs[place] to it.songs.getValue(songs[place]) - 1)) }
+                player.removeMediaItem(now[place])
+                kotlinx.coroutines.yield()
+            }
+        } finally {
+            restartingQueue = false
+            syncActiveQueueToBoard()
+            maybePromoteAutoplay()
+        }
+    }
+
+    /** After a restart, what follows [source] when it is started anew follows it again. */
+    private fun followWithSuggestionsOf(source: Queue) {
+        if (autoplaySource == null && source.nextPagesAreSuggestions()) autoplaySource = source
+    }
+
     /** [resumeLinkedPlaylist] for a queue that is not in the player, archived by the weekly sweep perhaps. */
     private suspend fun loadLinkedQueue(
         queue: com.metrolist.music.db.entities.QueueEntity,
+        source: Queue,
         shuffle: Boolean,
         tapped: MediaItem?,
         keepShuffle: Boolean,
+        ownSongs: List<String>,
     ): Boolean {
         val generation = boardQueueGeneration
         if (queue.songCount == 0) return false
         if (queue.archived) queueBoard.unarchive(queue.id)
         // Does nothing if the queue has the song.
         tapped?.metadata?.let { queueBoard.appendFromPlaylist(queue.id, listOf(it)) }
-        val songs = queueBoard.loadSongs(queue.id)
-        val shuffleOrder = queueBoard.savedShuffleOrder(queue.id, songs.size)?.toList()
+        val saved = queueBoard.loadSongs(queue.id)
+        val restart =
+            if (tapped != null) {
+                null
+            } else {
+                planRestart(saved.map { it.id }, queue.currentIndex, queue.positionMs, queueBoard.suggestedSongs(queue.id), ownSongs)
+            }
+        val songs = restart?.map { saved[it] } ?: saved
+        val shuffleOrder =
+            if (restart != null) null else queueBoard.savedShuffleOrder(queue.id, songs.size)?.toList()
         val start =
-            planLinkedStart(songs.map { it.id }, queue.currentIndex, queue.positionMs, shuffleOrder, tapped?.mediaId, keepShuffle)
-                ?: return false
+            planLinkedStart(
+                songs.map { it.id },
+                if (restart != null) 0 else queue.currentIndex,
+                if (restart != null) 0L else queue.positionMs,
+                shuffleOrder,
+                tapped?.mediaId,
+                keepShuffle,
+            ) ?: return false
+        if (restart != null) {
+            if (generation != boardQueueGeneration) return true
+            queueBoard.restartWith(queue.id, restart)
+        }
         val ordered = start.order.map { songs[it] }
         if (start.unshuffled) queueBoard.recordQueueEdit(queue.id, ordered, start.index, start.positionMs, shuffled = false)
         // Something else was started meanwhile: that wins.
@@ -5998,6 +6102,7 @@ class MusicService :
             resumeBoardQueueId = queue.id,
             shuffle = shuffle,
         )
+        if (restart != null) followWithSuggestionsOf(source)
         return true
     }
 
@@ -6115,7 +6220,7 @@ class MusicService :
         val id = activeQueueBoardId ?: return
         if (player.mediaItemCount == 0) return
         // Row 201: a reorder in progress saves once, when it is done. Row 260: so do added songs.
-        if (reorderingQueue || addingPlaylistSongs || droppingPlayed) return
+        if (reorderingQueue || addingPlaylistSongs || droppingPlayed || restartingQueue) return
         // Saved in play order (the shuffle order when shuffle is on), so a queue's saved index
         // is "how far through it you are" and resuming it continues the same shuffle.
         val order = playOrderIndices()
@@ -6127,9 +6232,11 @@ class MusicService :
         // keeps both the real order and this exact shuffle order (FletchTunes).
         val shuffled = player.shuffleModeEnabled
         val realPositions = if (shuffled) com.metrolist.music.playback.queue.realPositionsOf(order) else null
+        val started = startedSuggestions.toList().also { startedSuggestions.clear() }
+        val chosen = chosenSongs.toSet().also { chosenSongs.clear() }
         enqueueBoardWrite {
             runCatching {
-                queueBoard.recordQueueEdit(id, items, index, positionMs, shuffled, realPositions, played)
+                queueBoard.recordQueueEdit(id, items, index, positionMs, shuffled, realPositions, played, started, chosen)
             }.onFailure { Timber.tag(TAG).e(it, "Failed to sync queue edit to QueueBoard") }
         }
     }
@@ -7015,8 +7122,13 @@ class MusicService :
             AlarmStart.PLAYLIST -> false
             AlarmStart.RESUME -> resumeLinkedPlaylist(link, ListQueue(items = items))
             AlarmStart.FROM_TOP -> {
-                if (queue.archived) queueBoard.unarchive(queue.id)
-                playQueueFromStart(queue.id)
+                // Past its own songs, it starts again as Play would: without the last run's suggestions.
+                val ownSongs = playlistQueues.ownSongs(queue.id, link, items.map { it.mediaId })
+                val finished = planRestart(songs, currentIndex, positionMs = 1L, queueBoard.suggestedSongs(queue.id), ownSongs) != null
+                if (!finished || !resumeLinkedPlaylist(link, ListQueue(items = items))) {
+                    if (queue.archived) queueBoard.unarchive(queue.id)
+                    playQueueFromStart(queue.id)
+                }
                 true
             }
             AlarmStart.RANDOM_SONG -> {

@@ -7,6 +7,7 @@ package com.metrolist.music.playback.queue.sync
 
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queue.PlayedDrops
+import com.metrolist.music.playback.queue.SuggestedSongs
 import com.metrolist.music.playback.queue.originalOrderForHash
 import com.metrolist.music.playback.queue.realOrderOf
 import com.metrolist.music.utils.EpisodeMarks
@@ -75,6 +76,11 @@ data class QueueContent(
     val episodeMarks: Map<String, EpisodeMarks.Mark>? = null,
     /** Row 252: set when the latest change only took played episodes out. */
     val playedDrops: PlayedDrops? = null,
+    /**
+     * Which of [songs] joined the queue as Autoplay suggestions. Not in the hash: it only changes
+     * with the songs, and a queue is no different to look at for it. Older clients drop it.
+     */
+    val suggestedSongs: SuggestedSongs? = null,
 )
 
 /** Where a queue is up to. Newest wins; never a conflict. */
