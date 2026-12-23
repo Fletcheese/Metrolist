@@ -6,6 +6,7 @@
 package com.metrolist.music.playback.queue
 
 import com.metrolist.music.db.DatabaseDao
+import com.metrolist.music.db.entities.AlbumWithSongs
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.QueueEntity
 import com.metrolist.music.models.MediaMetadata
@@ -62,11 +63,29 @@ class PlaylistQueues @Inject constructor(
         val stored = database.albumWithSongs(albumId).first()
         val songs = stored?.songs.orEmpty().map { it.id }
         val title = stored?.album?.title
-        val complete = stored != null && !AlbumQueueSongs.needsFetch(stored.album.songCount, songs.size, stored.album.isLocal)
+        val complete = stored != null && isWhole(stored)
         val certain = complete && title != null &&
             database.albumTitleCount(title) == 1 && database.playlistNames().none { it.name == title }
         val known = link.copy(browseId = link.browseId ?: stored?.album?.playlistId?.takeIf { it.isNotBlank() }, title = title)
         return board.linkedQueue(known, titleIsUnique = certain) { songs }
+    }
+
+    private fun isWhole(stored: AlbumWithSongs) =
+        !AlbumQueueSongs.needsFetch(stored.album.songCount, stored.songs.size, stored.album.isLocal)
+
+    /**
+     * The album's or playlist's own songs, to tell them from the suggestions in its queue (see
+     * SuggestedSongs.kt). Empty if this device cannot be sure it has them all. [sourceSongs]: the
+     * songs it is being played with, which for an online playlist may be its first page only.
+     */
+    suspend fun ownSongs(queueId: String, link: PlaylistLink, sourceSongs: List<String>): List<String> = withContext(Dispatchers.IO) {
+        if (link.albumId != null) {
+            val stored = database.albumWithSongs(link.albumId).first()?.takeIf { isWhole(it) }
+            return@withContext stored?.songs.orEmpty().map { it.id }
+        }
+        val songs = playlistSongs(link.key).orEmpty().ifEmpty { if (link.browseId == null) sourceSongs else emptyList() }
+        // What the queue has seen of the playlist covers pages the library lacks.
+        songs + (board.seenPlaylistSongs(queueId).orEmpty() - songs.toSet())
     }
 
     /**
