@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queue.sync.RemoteQueue
+import com.metrolist.music.playback.queue.sync.hash
 import com.metrolist.music.utils.EpisodeMarks
 import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.utils.EpisodeResumeHints
