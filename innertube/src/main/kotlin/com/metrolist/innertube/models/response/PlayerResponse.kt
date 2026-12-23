@@ -21,7 +21,7 @@ data class PlayerResponse(
     // WEB with playerMicroformatRenderer; both carry an ISO publishDate, even on an unplayable answer.
     val microformat: Microformat? = null,
 ) {
-    /** The ISO 8601 publish date ("2026-05-21T13:32:24-07:00" or "2026-05-21"), when the answer has one. */
+    /** The ISO 8601 publish date ("2026-05-21T13:30:00-07:00" or "2026-05-21"), when the answer has one. */
     val publishDate: String?
         get() = microformat?.let {
             it.microformatDataRenderer?.publishDate

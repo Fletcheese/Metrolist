@@ -22,14 +22,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
 
-// Rows 257 and 258: episodes stored without their show, as Lex #507 was on the 6T (2026-12-23).
+// Rows 257 and 258: episodes stored without their show.
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class EpisodeShowLookupTest {
     private val lexId = "MPSPPLWyYktBs6x7bbMLd1DDvFn-yJ9Amcatgq"
     private val lexShow = MediaMetadata.Album(lexId, "Lex Fridman Podcast")
     private val otherShow = MediaMetadata.Album("MPSPother", "Some Other Podcast")
-    private val lex507 = episode("-WgctxTOUXg", "#507 – Anthropic, Claude, Claude Code, AI Agents & the Future of Programming")
+    private val lexEpisode = episode("feedvideo01", "#907 – Night Trains, Signals, Sleeper Cars & the Future of Rail")
 
     private val stored = mutableMapOf<String, MediaMetadata.Album>()
     private var watchCalls = 0
@@ -92,25 +92,25 @@ class EpisodeShowLookupTest {
 
     @Test
     fun aStoredRowWithoutAShowIsLookedUpAndKept() {
-        assertNull(AdFreeShows.forEpisode(lex507))
-        assertEquals(AdFreeShows.LEX_FRIDMAN, decidedShow(lex507, lookup { lexShow }))
-        assertEquals(lexShow, stored["-WgctxTOUXg"])
+        assertNull(AdFreeShows.forEpisode(lexEpisode))
+        assertEquals(AdFreeShows.LEX_FRIDMAN, decidedShow(lexEpisode, lookup { lexShow }))
+        assertEquals(lexShow, stored["feedvideo01"])
     }
 
     @Test
     fun theShowsPageAnswersWhenTheWatchPageDoesNot() {
-        val shows = lookup(pages = mapOf(lexId to listOf(item("iN07o_m4uq4"), item("-WgctxTOUXg"))))
-        assertEquals(AdFreeShows.LEX_FRIDMAN, decidedShow(lex507, shows))
+        val shows = lookup(pages = mapOf(lexId to listOf(item("feedvideo02"), item("feedvideo01"))))
+        assertEquals(AdFreeShows.LEX_FRIDMAN, decidedShow(lexEpisode, shows))
         assertEquals(listOf(lexId), pagesAsked)
     }
 
     @Test
-    fun anotherShowsNumber507IsNeverLex() {
-        val other = episode("otherother1", "#507 – Something else entirely")
+    fun anotherShowsSameNumberIsNeverLex() {
+        val other = episode("otherother1", "#907 – Something else entirely")
         // YouTube names another show.
         assertNull(decidedShow(other, lookup { otherShow }))
         // YouTube names none, and Lex's page does not list the episode.
-        assertNull(decidedShow(other.copy(id = "otherother2"), lookup(pages = mapOf(lexId to listOf(item("-WgctxTOUXg"))))))
+        assertNull(decidedShow(other.copy(id = "otherother2"), lookup(pages = mapOf(lexId to listOf(item("feedvideo01"))))))
         // Its row already names another show: nothing is asked.
         watchCalls = 0
         assertNull(decidedShow(other.copy(id = "otherother3", album = otherShow), lookup { lexShow }))
@@ -121,27 +121,27 @@ class EpisodeShowLookupTest {
     fun aFailedLookupPlaysTheFeedAndIsNotRepeatedAtOnce() {
         var now = 0L
         val shows = lookup(now = { now }) { throw IOException("no route") }
-        assertNull(decidedShow(lex507, shows))
-        assertNull(decidedShow(lex507, shows))
+        assertNull(decidedShow(lexEpisode, shows))
+        assertNull(decidedShow(lexEpisode, shows))
         assertEquals(1, watchCalls)
         assertTrue(stored.isEmpty())
         now = EpisodeShowLookup.FAILED_LIFETIME_MS + 1
-        assertNull(decidedShow(lex507, shows))
+        assertNull(decidedShow(lexEpisode, shows))
         assertEquals(2, watchCalls)
     }
 
     @Test
     fun offlineAsksNothingAndASlowAnswerIsDropped() {
-        assertNull(decidedShow(lex507, lookup(online = false) { lexShow }))
+        assertNull(decidedShow(lexEpisode, lookup(online = false) { lexShow }))
         assertEquals(0, watchCalls)
         val started = System.nanoTime()
-        assertNull(decidedShow(lex507, lookup(timeoutMs = 200) { awaitCancellation() }))
+        assertNull(decidedShow(lexEpisode, lookup(timeoutMs = 200) { awaitCancellation() }))
         assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000)
     }
 
     @Test
     fun songsAreNeverLookedUp() {
-        assertNull(decidedShow(lex507.copy(isEpisode = false), lookup { lexShow }))
+        assertNull(decidedShow(lexEpisode.copy(isEpisode = false), lookup { lexShow }))
         assertEquals(0, watchCalls)
     }
 
@@ -152,29 +152,29 @@ class EpisodeShowLookupTest {
             context
                 .getSharedPreferences("adfree_source_swaps", Context.MODE_PRIVATE)
                 .edit()
-                .putString("-WgctxTOUXg", "OK|1000|Ghu6Od2nCuA|lex_fridman|9626000|9234000|184000|0|392000|true")
+                .putString("feedvideo01", "OK|1000|uploadvid01|lex_fridman|9690000|9298000|184000|0|392000|true")
                 .commit()
             val resolver =
-                AdFreeSourceResolver(context, { true }, { lex507 }, lookup(online = false), nowMs = { 2_000L })
-            assertEquals("Ghu6Od2nCuA", resolver.decide("-WgctxTOUXg")?.videoId)
+                AdFreeSourceResolver(context, { true }, { lexEpisode }, lookup(online = false), nowMs = { 2_000L })
+            assertEquals("uploadvid01", resolver.decide("feedvideo01")?.videoId)
             assertEquals(0, watchCalls)
         }
 
     @Test
     fun theReleaseDateComesFromTheShowsPage() =
         runBlocking {
-            val kotaku = episode("kotakuepis1", "The Game Awards")
-            val shows = lookup(pages = mapOf("MPSPother" to listOf(item("kotakuepis1", "Dec 3, 2025")))) { otherShow }
-            val resolver = AdFreeSourceResolver(ApplicationProvider.getApplicationContext(), { true }, { kotaku }, shows)
-            assertEquals("2025-12-03", resolver.releaseDate("kotakuepis1").date?.toLocalDate().toString())
+            val dated = episode("otherepiso1", "The Prize Night")
+            val shows = lookup(pages = mapOf("MPSPother" to listOf(item("otherepiso1", "Dec 3, 2025")))) { otherShow }
+            val resolver = AdFreeSourceResolver(ApplicationProvider.getApplicationContext(), { true }, { dated }, shows)
+            assertEquals("2025-12-03", resolver.releaseDate("otherepiso1").date?.toLocalDate().toString())
             // Not on the page: no date, and no reason to ask again.
-            val missing = AdFreeSourceResolver(ApplicationProvider.getApplicationContext(), { true }, { kotaku.copy(id = "kotakuepis2") }, shows)
-            assertNull(missing.releaseDate("kotakuepis2").date)
-            assertEquals(false, missing.releaseDate("kotakuepis2").retry)
+            val missing = AdFreeSourceResolver(ApplicationProvider.getApplicationContext(), { true }, { dated.copy(id = "otherepiso2") }, shows)
+            assertNull(missing.releaseDate("otherepiso2").date)
+            assertEquals(false, missing.releaseDate("otherepiso2").retry)
             // The lookup failed: no date now, ask again later.
-            val failing = AdFreeSourceResolver(ApplicationProvider.getApplicationContext(), { true }, { kotaku }, lookup { throw IOException("x") })
-            assertNull(failing.releaseDate("kotakuepis1").date)
-            assertEquals(true, failing.releaseDate("kotakuepis1").retry)
+            val failing = AdFreeSourceResolver(ApplicationProvider.getApplicationContext(), { true }, { dated }, lookup { throw IOException("x") })
+            assertNull(failing.releaseDate("otherepiso1").date)
+            assertEquals(true, failing.releaseDate("otherepiso1").retry)
         }
 
     @Test
@@ -185,14 +185,14 @@ class EpisodeShowLookupTest {
                 .allowMainThreadQueries()
                 .build()
         val dao = database.dao
-        dao.insert(lex507)
-        assertNull(dao.songEntity(lex507.id)?.albumId)
-        dao.insert(lex507.copy(album = lexShow))
-        assertEquals(lexId, dao.songEntity(lex507.id)?.albumId)
+        dao.insert(lexEpisode)
+        assertNull(dao.songEntity(lexEpisode.id)?.albumId)
+        dao.insert(lexEpisode.copy(album = lexShow))
+        assertEquals(lexId, dao.songEntity(lexEpisode.id)?.albumId)
         // A show already stored is kept, and a song is never given one.
-        dao.insert(lex507.copy(album = otherShow))
-        assertEquals(lexId, dao.songEntity(lex507.id)?.albumId)
-        val song = lex507.copy(id = "asong000001", isEpisode = false)
+        dao.insert(lexEpisode.copy(album = otherShow))
+        assertEquals(lexId, dao.songEntity(lexEpisode.id)?.albumId)
+        val song = lexEpisode.copy(id = "asong000001", isEpisode = false)
         dao.insert(song)
         dao.fillEpisodeShow(song.id, lexId, "x")
         assertNull(dao.songEntity(song.id)?.albumId)
@@ -207,11 +207,11 @@ class EpisodeShowLookupTest {
 
     @Test
     fun theWatchPagesQueueRowNamesTheShow() {
-        // The shape of the live WEB_REMIX `next` answer for D9nT1mSZ7Nw, 2026-12-23.
+        // The shape of a live WEB_REMIX `next` answer.
         val row =
             json.decodeFromString<PlaylistPanelVideoRenderer>(
                 """{"title":{"runs":[{"text":"t"}]},"longBylineText":{"runs":[{"text":"Lex Fridman Podcast","navigationEndpoint":$showLink}]},
-                "videoId":"-WgctxTOUXg","selected":true,"thumbnail":{"thumbnails":[]},"navigationEndpoint":{"clickTrackingParams":"c"}}""",
+                "videoId":"feedvideo01","selected":true,"thumbnail":{"thumbnails":[]},"navigationEndpoint":{"clickTrackingParams":"c"}}""",
             )
         assertEquals(lexId, NextPage.podcastOf(row)?.id)
         assertEquals("Lex Fridman Podcast", NextPage.podcastOf(row)?.name)
@@ -233,7 +233,7 @@ class EpisodeShowLookupTest {
             )
         assertEquals(lexId, PodcastPage.extractPodcast(menu)?.id)
         assertEquals("Lex Fridman Podcast", PodcastPage.extractPodcast(menu)?.name)
-        assertNull(PodcastPage.extractPodcast(json.decodeFromString("""{"title":{"runs":[{"text":"#507 – x"}]}}""")))
+        assertNull(PodcastPage.extractPodcast(json.decodeFromString("""{"title":{"runs":[{"text":"#907 – x"}]}}""")))
     }
 
     @Test
@@ -242,12 +242,12 @@ class EpisodeShowLookupTest {
             PodcastPage
                 .fromMusicMultiRowListItemRenderer(
                     json.decodeFromString(
-                        """{"title":{"runs":[{"text":"t"}]},"subtitle":{"runs":[$subtitle]},"onTap":{"clickTrackingParams":"c","watchEndpoint":{"videoId":"joAreHuo1pQ"}},
+                        """{"title":{"runs":[{"text":"t"}]},"subtitle":{"runs":[$subtitle]},"onTap":{"clickTrackingParams":"c","watchEndpoint":{"videoId":"datedvideo1"}},
                         "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"u"}]}}}}""",
                     ),
                 )?.publishDateText
-        // Live row of the Healthy Gamer page, 2026-12-23.
-        assertEquals("Aug 21", dateOf("""{"text":"409K views"},{"text":" • "},{"text":"Aug 21"}"""))
+        // The shapes of live rows: a view count first, and a length last.
+        assertEquals("Aug 21", dateOf("""{"text":"120K views"},{"text":" • "},{"text":"Aug 21"}"""))
         assertEquals("Dec 20", dateOf("""{"text":"Dec 20"},{"text":" • "},{"text":"2 hr 40 min"}"""))
     }
 }

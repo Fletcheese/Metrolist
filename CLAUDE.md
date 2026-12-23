@@ -6,17 +6,17 @@ Music client for Android), rebranded as **"FletchTunes"** with a few personal
 UX tweaks. Package id / applicationId is unchanged (`com.metrolist.music`, debug
 builds install as `com.metrolist.music.debug`), so upstream sync/merges stay easy.
 
-## Build environment (this machine)
+## Build environment
 
 `JAVA_HOME` and `adb` are **not** on PATH by default in this shell — set them
 explicitly or commands fail with "JAVA_HOME is not set":
 
 ```bash
-JAVA_HOME=/home/fletch/.jdks/jbr-21.0.11 ANDROID_HOME=/home/fletch/Android/Sdk \
+JAVA_HOME=<JDK path> ANDROID_HOME=<Android SDK path> \
   ./gradlew :app:installFossDebug
 ```
 
-adb lives at `/home/fletch/Android/Sdk/platform-tools/adb` (not on PATH either).
+adb lives at `<Android SDK path>/platform-tools/adb` (not on PATH either).
 
 ### Product flavors
 
@@ -32,7 +32,7 @@ or `:app:installDebug` are **ambiguous** — always use the flavored form, e.g.:
 
 ### Deploying to a physical device
 
-Fletch has a OnePlus 6T (`ONEPLUS_A6013`) connected over USB most of the time.
+Use a test phone connected over USB.
 Check with `adb devices -l`, then `installFossDebug` as above. The installed
 package is `com.metrolist.music.debug`. To launch it:
 

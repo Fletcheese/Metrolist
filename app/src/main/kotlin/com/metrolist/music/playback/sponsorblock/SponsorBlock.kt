@@ -29,7 +29,7 @@ import java.security.MessageDigest
 // FletchTunes: podcast SponsorBlock, ported from upstream Metrolist v14
 // (shared/.../playback/sponsorblock/SponsorBlock.kt). Episodes only, at first the same three categories,
 // the hash-prefix route and the same cache lifetimes. Adapted to this fork's MediaMetadata and
-// OkHttp-backed ktor client. Row 256 (12-22) added intro, outro and preview, each switchable.
+// OkHttp-backed ktor client. Row 256 added intro, outro and preview, each switchable.
 
 /**
  * The SponsorBlock categories episodes can skip, in request order. [defaultOn] is the setting's

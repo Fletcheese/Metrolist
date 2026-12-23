@@ -1023,7 +1023,7 @@ constructor(
                             },
                         )
                     val queue = ListQueue(title = link.title, items = items, sourceKey = link.key)
-                    // Check if this is a shuffle action (TalkToMe's "play my music" uses it).
+                    // Check if this is a shuffle action (a request from another app can use it).
                     // FletchTunes: the songs stay in playlist order and shuffle is turned on with
                     // one fixed order, starting on a random song.
                     if (songId == MusicService.SHUFFLE_ACTION) {
@@ -1179,7 +1179,7 @@ constructor(
         }
 
     /**
-     * FletchTunes: a voice request for a playlist ("play my driving playlist"), an artist ("play
+     * FletchTunes: a voice request for a playlist ("play my running playlist"), an artist ("play
      * artist Y", or a library artist's exact name) or an album. Null when it names none of them,
      * so the caller falls back to a song search.
      */
@@ -1248,7 +1248,7 @@ constructor(
     }
 
     /**
-     * FletchTunes (2026-12-13, design question 5): an episode started from the car or by voice
+     * FletchTunes: an episode started from the car or by voice
      * plays in the pinned Podcasts queue, by the in-app rules (jump to it if queued, else in at
      * the current episode's place). MusicService.playQueue() routes a one-episode list there;
      * the session is then told playback is handled, so it sets no songs of its own.
@@ -1277,8 +1277,8 @@ constructor(
     }
 
     /**
-     * FletchTunes: a voice request for a show ("the Hard Fork podcast", "the latest episode of
-     * Hard Fork") plays its newest unfinished episode; one for an episode ("episode <title>")
+     * FletchTunes: a voice request for a show ("the Night Signal podcast", "the latest episode of
+     * Night Signal") plays its newest unfinished episode; one for an episode ("episode <title>")
      * plays that episode; an open query that is exactly a subscribed show's name plays the show.
      * All in the Podcasts queue. Returns, doing nothing, when nothing podcast-shaped matched.
      */

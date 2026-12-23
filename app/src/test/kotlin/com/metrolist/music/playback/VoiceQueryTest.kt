@@ -15,8 +15,8 @@ import org.junit.Test
 class VoiceQueryTest {
     @Test
     fun `spoken playlist requests name the playlist`() {
-        assertEquals(VoiceQuery(Kind.PLAYLIST, "driving"), VoiceQuery.parse("play my driving playlist"))
-        assertEquals(VoiceQuery(Kind.PLAYLIST, "driving"), VoiceQuery.parse("my driving playlist"))
+        assertEquals(VoiceQuery(Kind.PLAYLIST, "running"), VoiceQuery.parse("play my running playlist"))
+        assertEquals(VoiceQuery(Kind.PLAYLIST, "running"), VoiceQuery.parse("my running playlist"))
         assertEquals(VoiceQuery(Kind.PLAYLIST, "Road Trip"), VoiceQuery.parse("playlist Road Trip"))
         assertEquals(VoiceQuery(Kind.PLAYLIST, "discover"), VoiceQuery.parse("the discover mix on FletchTunes"))
     }
@@ -24,19 +24,19 @@ class VoiceQueryTest {
     @Test
     fun `spoken artist requests name the artist`() {
         assertEquals(VoiceQuery(Kind.ARTIST, "Fleetwood Mac"), VoiceQuery.parse("play artist Fleetwood Mac"))
-        assertEquals(VoiceQuery(Kind.ARTIST, "Six60"), VoiceQuery.parse("songs by Six60"))
+        assertEquals(VoiceQuery(Kind.ARTIST, "Daft Punk"), VoiceQuery.parse("songs by Daft Punk"))
     }
 
     @Test
     fun `focus extras win over the wording`() {
         val playlist = VoiceQuery.parse(
-            "driving",
+            "running",
             mapOf(
                 VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/playlist",
-                VoiceQuery.EXTRA_PLAYLIST to "Driving",
+                VoiceQuery.EXTRA_PLAYLIST to "Running",
             ),
         )
-        assertEquals(VoiceQuery(Kind.PLAYLIST, "Driving"), playlist)
+        assertEquals(VoiceQuery(Kind.PLAYLIST, "Running"), playlist)
 
         val artist = VoiceQuery.parse(
             "adele",
@@ -50,55 +50,55 @@ class VoiceQueryTest {
 
     @Test
     fun `podcast wordings name the show`() {
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("Hard Fork podcast"))
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play the Hard Fork podcast on FletchTunes"))
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play podcast Hard Fork"))
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play the latest episode of Hard Fork"))
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("the newest episode of the Hard Fork podcast"))
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("play the latest Hard Fork episode"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("Night Signal podcast"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("play the Night Signal podcast on FletchTunes"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("play podcast Night Signal"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("play the latest episode of Night Signal"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("the newest episode of the Night Signal podcast"))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("play the latest Night Signal episode"))
     }
 
     @Test
     fun `episode wordings name the episode`() {
-        assertEquals(VoiceQuery(Kind.EPISODE, "The AI Bubble"), VoiceQuery.parse("play episode The AI Bubble"))
-        assertEquals(VoiceQuery(Kind.EPISODE, "The AI Bubble"), VoiceQuery.parse("the podcast episode called The AI Bubble"))
+        assertEquals(VoiceQuery(Kind.EPISODE, "The Quiet Harbour"), VoiceQuery.parse("play episode The Quiet Harbour"))
+        assertEquals(VoiceQuery(Kind.EPISODE, "The Quiet Harbour"), VoiceQuery.parse("the podcast episode called The Quiet Harbour"))
     }
 
     @Test
     fun `the word podcast wins over a song focus`() {
-        // Row 81 finding: "Hard Fork podcast" played the song "Hard Fork".
+        // Row 81: "Night Signal podcast" played the song "Night Signal".
         val audio = mapOf(VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/audio")
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("Hard Fork podcast", audio))
-        assertEquals(Kind.SONG, VoiceQuery.parse("Hard Fork", audio).kind)
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("Night Signal podcast", audio))
+        assertEquals(Kind.SONG, VoiceQuery.parse("Night Signal", audio).kind)
     }
 
     @Test
     fun `a podcast focus or genre extra makes it a podcast request`() {
         val focus = mapOf(VoiceQuery.EXTRA_FOCUS to "vnd.android.cursor.item/podcast")
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("Hard Fork", focus))
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("Night Signal", focus))
         val withTitle = mapOf(
             VoiceQuery.EXTRA_GENRE to "Podcasts",
-            VoiceQuery.EXTRA_TITLE to "The AI Bubble",
-            VoiceQuery.EXTRA_ALBUM to "Hard Fork",
+            VoiceQuery.EXTRA_TITLE to "The Quiet Harbour",
+            VoiceQuery.EXTRA_ALBUM to "Night Signal",
         )
-        assertEquals(VoiceQuery(Kind.EPISODE, "The AI Bubble"), VoiceQuery.parse("The AI Bubble", withTitle))
-        val showOnly = mapOf(VoiceQuery.EXTRA_GENRE to "podcast", VoiceQuery.EXTRA_ALBUM to "Hard Fork")
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("hard fork", showOnly))
+        assertEquals(VoiceQuery(Kind.EPISODE, "The Quiet Harbour"), VoiceQuery.parse("The Quiet Harbour", withTitle))
+        val showOnly = mapOf(VoiceQuery.EXTRA_GENRE to "podcast", VoiceQuery.EXTRA_ALBUM to "Night Signal")
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("night signal", showOnly))
     }
 
     @Test
     fun `a relaunched voice task does not play again`() {
         assertTrue(VoiceQuery.isFreshRequest(hasQueryExtra = true, intentFlags = 0x10000000))
-        // After an app update the task restarts with the action but no query (2026-12-13, 11:55).
+        // After an app update the task restarts with the action but no query.
         assertFalse(VoiceQuery.isFreshRequest(hasQueryExtra = false, intentFlags = 0x8000))
         assertFalse(VoiceQuery.isFreshRequest(hasQueryExtra = true, intentFlags = VoiceQuery.FLAG_LAUNCHED_FROM_HISTORY))
     }
 
     @Test
     fun `music requests are unchanged`() {
-        assertEquals(VoiceQuery(Kind.PLAYLIST, "driving"), VoiceQuery.parse("play my driving playlist"))
-        assertEquals(VoiceQuery(Kind.ARTIST, "Six60"), VoiceQuery.parse("songs by Six60"))
-        assertEquals(VoiceQuery(Kind.ANY, "Hard Fork"), VoiceQuery.parse("play Hard Fork"))
+        assertEquals(VoiceQuery(Kind.PLAYLIST, "running"), VoiceQuery.parse("play my running playlist"))
+        assertEquals(VoiceQuery(Kind.ARTIST, "Daft Punk"), VoiceQuery.parse("songs by Daft Punk"))
+        assertEquals(VoiceQuery(Kind.ANY, "Night Signal"), VoiceQuery.parse("play Night Signal"))
     }
 
     @Test
@@ -120,8 +120,8 @@ class VoiceQueryTest {
             VoiceQuery.EXTRA_ARTIST to "Madonna",
         )
         assertEquals(VoiceQuery(Kind.SONG, "music"), VoiceQuery.parse("play music", song))
-        val show = mapOf(VoiceQuery.EXTRA_GENRE to "podcast", VoiceQuery.EXTRA_ALBUM to "Hard Fork")
-        assertEquals(VoiceQuery(Kind.PODCAST, "Hard Fork"), VoiceQuery.parse("", show))
+        val show = mapOf(VoiceQuery.EXTRA_GENRE to "podcast", VoiceQuery.EXTRA_ALBUM to "Night Signal")
+        assertEquals(VoiceQuery(Kind.PODCAST, "Night Signal"), VoiceQuery.parse("", show))
         assertEquals(Kind.PODCAST, VoiceQuery.parse("", mapOf(VoiceQuery.EXTRA_GENRE to "podcast")).kind)
     }
 
@@ -132,24 +132,24 @@ class VoiceQueryTest {
 
     @Test
     fun `shuffle is remembered`() {
-        assertTrue(VoiceQuery.parse("shuffle my driving playlist").shuffle)
-        assertFalse(VoiceQuery.parse("play my driving playlist").shuffle)
+        assertTrue(VoiceQuery.parse("shuffle my running playlist").shuffle)
+        assertFalse(VoiceQuery.parse("play my running playlist").shuffle)
     }
 
     @Test
     fun `loose matching finds a playlist by part of its name`() {
-        val playlists = listOf("Chill", "Driving Mix 2026", "Gym")
-        assertEquals(1, VoiceNameMatcher.bestIndex("driving", playlists, strict = false))
-        assertEquals(1, VoiceNameMatcher.bestIndex("drivin mix", playlists, strict = false))
+        val playlists = listOf("Chill", "Running Mix 2026", "Gym")
+        assertEquals(1, VoiceNameMatcher.bestIndex("running", playlists, strict = false))
+        assertEquals(1, VoiceNameMatcher.bestIndex("runnin mix", playlists, strict = false))
         assertNull(VoiceNameMatcher.bestIndex("cooking", playlists, strict = false))
     }
 
     @Test
     fun `strict matching needs the whole name`() {
-        val playlists = listOf("Hello Summer Hits", "Driving")
+        val playlists = listOf("Hello Summer Hits", "Running")
         assertNull(VoiceNameMatcher.bestIndex("hello", playlists, strict = true))
-        assertEquals(1, VoiceNameMatcher.bestIndex("driving", playlists, strict = true))
-        assertEquals(1, VoiceNameMatcher.bestIndex("my driving playlist", playlists, strict = true))
+        assertEquals(1, VoiceNameMatcher.bestIndex("running", playlists, strict = true))
+        assertEquals(1, VoiceNameMatcher.bestIndex("my running playlist", playlists, strict = true))
     }
 
     @Test

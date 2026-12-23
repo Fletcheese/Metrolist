@@ -9,7 +9,7 @@
  * growable per-row menu: play from beginning, pin, rename, merge into another queue, archive. Archived
  * queues (archived by hand, or auto-hidden after a week untouched) live in a collapsed section, where
  * they can be restored or deleted for good. Pinned queues sit at the top and are never auto-archived;
- * each row's icon says whether it is a podcast queue or a music queue (FletchTunes, 2026-12-13).
+ * each row's icon says whether it is a podcast queue or a music queue (FletchTunes).
  */
 
 package com.metrolist.music.ui.screens
@@ -212,7 +212,7 @@ fun QueuesScreen(
             modifier = Modifier.fillMaxSize(),
             // The list runs behind the mini player and the bottom bar, so pad by them as the other
             // tabs do. With 12.dp alone, a list that fitted the whole window could not scroll, and
-            // its last queues sat hidden under the mini player and bar (FletchTunes, 2026-12-13).
+            // its last queues sat hidden under the mini player and bar (FletchTunes).
             contentPadding = LocalPlayerAwareWindowInsets.current
                 .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
                 .add(WindowInsets(left = 12.dp, top = 12.dp, right = 12.dp, bottom = 12.dp))
@@ -500,8 +500,8 @@ private fun QueueCard(
                         contentDescription = stringResource(R.string.queue_actions),
                     )
                 }
-                // A plain menu, not a plugin system. Pin and Archive arrived 2026-12-13; Delete
-                // lives only in the Archived section now.
+                // A plain menu, not a plugin system. Delete lives only in the
+                // Archived section.
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     if (onPlayFromStart != null) {
                         DropdownMenuItem(

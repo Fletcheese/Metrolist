@@ -8,7 +8,7 @@ package com.metrolist.music.playback.queue
 import androidx.media3.common.Player
 
 /**
- * FletchTunes (row 218, 2026-11-30): the Queues tab's "Play from beginning" makes a queue the
+ * FletchTunes (row 218): the Queues tab's "Play from beginning" makes a queue the
  * playing one and starts its first song at 0:00, where picking a queue normally resumes its saved
  * song and position. "First" is the first song in play order, the order the Queue page shows, so a
  * shuffled queue stays shuffled and starts its shuffle order again (as a queue that ends does, row

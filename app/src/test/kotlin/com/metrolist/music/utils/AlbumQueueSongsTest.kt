@@ -13,7 +13,7 @@ class AlbumQueueSongsTest {
 
     @Test
     fun stubRowNeedsFetch() {
-        // The 6T's To Pimp A Butterfly and Mr. Morale rows: songCount 0, nothing mapped.
+        // A stub album row: songCount 0, nothing mapped.
         assertTrue(AlbumQueueSongs.needsFetch(songCount = 0, linkedSongs = 0))
     }
 

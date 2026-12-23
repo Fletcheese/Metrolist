@@ -1769,8 +1769,8 @@ class MusicService :
             }
         }
 
-        // Parallel queues: auto-archive (not delete) any queue untouched for a week, since
-        // Fletcher opted out of OuterTune's hard queue-count cap in favor of this. Runs once on
+        // Parallel queues: auto-archive (not delete) any queue untouched for a week,
+        // in place of OuterTune's hard queue-count cap. Runs once on
         // start, then every 6h — archiving is cheap and doesn't need to be more eager than that.
         applicationScope.launch {
             while (isActive) {
@@ -2348,7 +2348,7 @@ class MusicService :
             }
             return
         }
-        // FletchTunes (2026-12-13): one episode started on its own goes into the pinned Podcasts
+        // FletchTunes: one episode started on its own goes into the pinned Podcasts
         // queue rather than a queue of its own. Shuffle play, a resumed queue and a Listen
         // Together guest keep the old path.
         if (!restoringQueue && resumeBoardQueueId == null && !newBoardQueue && !shuffle) {
@@ -2614,7 +2614,7 @@ class MusicService :
     }
 
     /**
-     * A queue that Android Auto or a voice/TalkToMe "play from search" is about to set through
+     * A queue that Android Auto or a voice "play from search" is about to set through
      * the media session, which bypasses playQueue(). Consumed by onEvents() once the player
      * holds those songs.
      */
@@ -5519,7 +5519,7 @@ class MusicService :
      * is playing or no board queue is active yet.
      */
     /**
-     * FletchTunes (2026-12-13): plays [episode] in the pinned Podcasts queue. If that queue is in
+     * FletchTunes: plays [episode] in the pinned Podcasts queue. If that queue is in
      * the player, the episode is jumped to, or put in at the current episode's place; otherwise
      * QueueBoard puts it in the saved queue and the queue is loaded. Main thread.
      */
@@ -5698,7 +5698,7 @@ class MusicService :
         watchedReporter.report(episodeId, watchedIds(episodeId), delayMs = 5_000, lengthSeconds = (durationMs / 1000).takeIf { it > 0 })
     }
 
-    /** The ids YouTube is told about: the episode his lists have, and its ad-free upload. */
+    /** The ids YouTube is told about: the episode the lists have, and its ad-free upload. */
     private fun watchedIds(episodeId: String) = listOfNotNull(episodeId, adFreeSource.knownUpload(episodeId)).distinct()
 
     private suspend fun sweepPlayed(trigger: String) {
@@ -7570,7 +7570,7 @@ class MusicService :
         const val CHUNK_LENGTH = 512 * 1024L
 
         // FletchTunes: Discord Rich Presence is off for good, whatever the saved setting says.
-        // It woke the service every 5 s to poll, and Fletcher doesn't use Discord with it.
+        // It woke the service every 5 s to poll.
         const val DISCORD_RPC_ALLOWED = false
         const val PERSISTENT_QUEUE_FILE = "persistent_queue.data"
         const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"

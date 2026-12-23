@@ -12,7 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MyMusicTest {
-    private val his = "1.\uD83C\uDFC6 Songs I like"
+    private val numbered = "3.\uD83C\uDFB8 Songs I like"
 
     private fun choose(vararg names: String, chosen: String? = null) =
         MyMusic.choose(names.toList(), chosen, { "id of $it" }, { it })
@@ -28,24 +28,24 @@ class MyMusicTest {
     @Test
     fun `a request that names something does not`() {
         listOf(
-            "", "some jazz", "music by Six60", "my driving playlist", "liked songs", "songs I liked in 2020",
+            "", "some jazz", "music by Daft Punk", "my running playlist", "liked songs", "songs I liked in 2020",
             "Sound of Music", "my music mix", "play that funky music", "Songs in the Key of Life",
         ).forEach { assertFalse(it, MyMusic.isRequest(it)) }
     }
 
     @Test
     fun `the default is found past its number and emoji`() {
-        assertEquals(his, choose("Chill", his, "Gym"))
+        assertEquals(numbered, choose("Chill", numbered, "Gym"))
         assertEquals("songs i like", choose("Chill", "songs i like"))
     }
 
     @Test
     fun `of two similar names the exact one wins, wherever it is`() {
-        assertEquals(his, choose("0. Songs I like to run to", his))
-        assertEquals(his, choose(his, "Songs I like to run to"))
+        assertEquals(numbered, choose("0. Songs I like to run to", numbered))
+        assertEquals(numbered, choose(numbered, "Songs I like to run to"))
         assertEquals("Old songs I like", choose("Old songs I like", "Songs I like to run to"))
         // Two exact names: the first in name order.
-        assertEquals(his, choose(his, "2. Songs I like"))
+        assertEquals(numbered, choose(numbered, "4. Songs I like"))
     }
 
     @Test
@@ -56,8 +56,8 @@ class MyMusicTest {
 
     @Test
     fun `the chosen playlist wins, and a deleted one falls back to the default`() {
-        assertEquals("Gym", choose(his, "Gym", chosen = "id of Gym"))
-        assertEquals(his, choose(his, "Gym", chosen = "id of Gone"))
-        assertEquals(his, choose(his, "Gym", chosen = ""))
+        assertEquals("Gym", choose(numbered, "Gym", chosen = "id of Gym"))
+        assertEquals(numbered, choose(numbered, "Gym", chosen = "id of Gone"))
+        assertEquals(numbered, choose(numbered, "Gym", chosen = ""))
     }
 }

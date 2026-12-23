@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Only ids count, never a title: either YouTube's watch answer for the episode names the show, or
  * the episode's id is in the episode list of a show whose titles look like this one. So another
- * show's "#507" cannot be taken for Lex's. An answer is given to [store] and not asked for again.
+ * show's "#907" cannot be taken for Lex's. An answer is given to [store] and not asked for again.
  */
 class EpisodeShowLookup(
     /** YouTube's show for an episode id, or null when its answer names none. Throws when it fails. */

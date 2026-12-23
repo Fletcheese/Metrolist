@@ -13,8 +13,8 @@ class EpisodeReleaseDateTest {
 
     @Test
     fun isoDateTimeKeepsThePublishersLocalDate() {
-        // The live microformat date for D9nT1mSZ7Nw: late in the day in California is still the 21st.
-        assertEquals(LocalDateTime.of(2026, 5, 21, 13, 32, 24), EpisodeReleaseDate.parse("2026-05-21T13:32:24-07:00", today))
+        // A microformat date: late in the day in California is still the 21st.
+        assertEquals(LocalDateTime.of(2026, 5, 21, 13, 30, 0), EpisodeReleaseDate.parse("2026-05-21T13:30:00-07:00", today))
         assertEquals(LocalDate.of(2026, 12, 14), day("2026-12-14T23:30:00-08:00"))
         assertEquals(LocalDate.of(2026, 12, 14), day("2026-12-14"))
     }
@@ -44,7 +44,7 @@ class EpisodeReleaseDateTest {
         assertNull(day(""))
         assertNull(day("   "))
         assertNull(day("Scheduled for tomorrow"))
-        assertNull(day("106,337 views"))
+        assertNull(day("123,456 views"))
     }
 
     @Test
@@ -56,7 +56,7 @@ class EpisodeReleaseDateTest {
     @Test
     fun rssDatesKeepThePublishersDay() {
         fun rss(text: String?) = EpisodeReleaseDate.parseRssDate(text)?.toString()
-        // Each configured show's own format, from the live feeds on 2026-12-23.
+        // Each configured show's own format.
         assertEquals("2026-12-20T22:41", rss("Sun, 20 Dec 2026 22:41:25 +0000"))
         assertEquals("2026-12-16T13:00", rss("Wed, 16 Dec 2026 13:00:00 -0700"))
         assertEquals("2025-01-02T22:16", rss("Thu, 02 Jan 2025 22:16:05 PST"))
@@ -79,7 +79,7 @@ class EpisodeReleaseDateTest {
         assertNull(list("Dec 25"))
         assertNull(list("2w ago"))
         assertNull(list("Jan 2025"))
-        assertNull(list("409K views"))
+        assertNull(list("120K views"))
         assertNull(list("2 hr 40 min"))
         assertNull(list(null))
     }

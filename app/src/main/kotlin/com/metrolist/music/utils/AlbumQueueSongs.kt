@@ -17,10 +17,10 @@ import kotlinx.coroutines.withContext
  * FletchTunes (row 235): the songs an album's Play next / Add to queue should queue.
  *
  * Most album rows in the database are stubs: a song played, downloaded or added from elsewhere
- * leaves a row for its album with songCount 0 and no song_album_map entries (407 of 449 albums on
- * the 6T on 2026-12-22). The long-press menus read the album's songs from the database only, and
- * fetched the album from YouTube only when there was no row at all, so on a stub they queued an
- * empty list and nothing happened. The album page always refetches, which is why the same action
+ * leaves a row for its album with songCount 0 and no song_album_map entries. The
+ * long-press menus read the album's songs from the database only, and fetched the album from
+ * YouTube only when there was no row at all, so on a stub they queued an empty list and nothing
+ * happened. The album page always refetches, which is why the same action
  * worked from there.
  */
 object AlbumQueueSongs {

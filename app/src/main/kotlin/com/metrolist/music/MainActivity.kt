@@ -837,10 +837,10 @@ class MainActivity : FragmentActivity() {
                 val inSearchScreen by remember {
                     derivedStateOf { currentRoute?.startsWith("search/") == true }
                 }
-                // FletchTunes (2026-12-13): the bottom bar shows on every page, detail pages
+                // FletchTunes: the bottom bar shows on every page, detail pages
                 // included (artist, album, playlist, settings, the queue); upstream showed it only
                 // on the tab routes and search results. Only "wrapped" (full-screen story) hides it.
-                // Row 241 (12-13): it also stays up over the expanded player (playerBarPadding).
+                // Row 241: it also stays up over the expanded player (playerBarPadding).
                 val shouldShowNavigationBar =
                     remember(currentRoute) {
                         currentRoute != "wrapped"
@@ -1671,7 +1671,7 @@ class MainActivity : FragmentActivity() {
      */
     private fun handleVoicePlayIntent(intent: Intent) {
         if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
-        // FletchTunes (2026-12-13): a task whose first intent was a voice request is relaunched
+        // FletchTunes: a task whose first intent was a voice request is relaunched
         // with that action after an app update or from Recents, without the query extra; that
         // used to start playback on its own (a blank query resumes the last queue).
         if (!VoiceQuery.isFreshRequest(intent.hasExtra(SearchManager.QUERY), intent.flags)) {
@@ -1683,7 +1683,7 @@ class MainActivity : FragmentActivity() {
             bundle.keySet().associateWith { key -> bundle.getString(key) }
         }.orEmpty()
         intent.action = null
-        // FletchTunes (row 81, 2026-12-13): resolving the query can take many seconds (YouTube
+        // FletchTunes (row 81): resolving the query can take many seconds (YouTube
         // searches), and by then this activity may be behind the lock screen. Android then refuses
         // the foreground start Media3 asks for when playback begins
         // (ForegroundServiceStartNotAllowedException) and blocks audio focus, so the request ends

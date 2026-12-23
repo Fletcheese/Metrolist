@@ -55,7 +55,7 @@ class YouTubeHistoryReporterTest {
         assertEquals(1, finished)
     }
 
-    /** Row 252: "El Nino" was reported under its feed id because its upload was decided just after it started. */
+    /** Row 252: an episode was reported under its feed id because its upload was decided just after it started. */
     @Test
     fun `a listen is reported on the upload decided after it started`() {
         var upload: String? = null

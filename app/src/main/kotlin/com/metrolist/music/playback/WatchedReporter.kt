@@ -152,7 +152,7 @@ class WatchedReports(
  * "Mark watched", does there. It registers a play of the video and then its whole length as
  * watched, on the account's own tracking URLs (InnerTube.WatchtimeSession.markWatched).
  *
- * An episode playing its ad-free upload is reported under both ids: the podcast-feed one his lists
+ * An episode playing its ad-free upload is reported under both ids: the podcast-feed one the lists
  * and queues hold, and the upload the play itself was reported on.
  */
 @Singleton

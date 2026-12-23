@@ -18,7 +18,7 @@ object EpisodeReports {
 
     /**
      * A podcast-feed episode ([fromPublisher]) is not reported before it is finished: YouTube showed
-     * ones he had heard a minute of as played. Nor is any [episode] without a true [length].
+     * ones heard for only a minute as played. Nor is any [episode] without a true [length].
      */
     fun mayReportPartWay(fromPublisher: Boolean, episode: Boolean, length: Long?): Boolean =
         !fromPublisher && (!episode || length != null)

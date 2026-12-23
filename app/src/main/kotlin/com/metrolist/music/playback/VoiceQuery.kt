@@ -14,12 +14,12 @@ data class VoiceQuery(
     val kind: Kind,
     /** The name to look for: a playlist or artist name, or the song query. */
     val name: String,
-    /** "Shuffle my driving playlist" rather than "play". */
+    /** "Shuffle my running playlist" rather than "play". */
     val shuffle: Boolean = false,
 ) {
     /**
      * PODCAST names a show (its newest unfinished episode plays), EPISODE names one episode; both
-     * play in the pinned Podcasts queue (FletchTunes 2026-12-13, design question 5). MY_MUSIC names
+     * play in the pinned Podcasts queue (FletchTunes). MY_MUSIC names
      * nothing in particular ("my music", "some music", a blank query): see [MyMusic].
      */
     enum class Kind { ANY, PLAYLIST, ARTIST, ALBUM, SONG, PODCAST, EPISODE, MY_MUSIC }
@@ -42,8 +42,8 @@ data class VoiceQuery(
         private val PLAYLIST_SHAPE =
             Regex("^(my\\s+|the\\s+)?(.+?)\\s+(playlist|play list|mix)$", RegexOption.IGNORE_CASE)
         private val PLAYLIST_PREFIX = Regex("^(my\\s+)?(playlist|play list)\\s+(.+)$", RegexOption.IGNORE_CASE)
-        // Podcasts: "the latest episode of Hard Fork", "podcast Hard Fork", "episode <title>",
-        // "the Hard Fork episode", "the Hard Fork podcast". A show plays its newest unfinished episode.
+        // Podcasts: "the latest episode of Night Signal", "podcast Night Signal", "episode <title>",
+        // "the Night Signal episode", "the Night Signal podcast". A show plays its newest unfinished episode.
         private val NEWEST_EPISODE_OF =
             Regex(
                 "^(the\\s+)?(latest|newest|new|last|most recent|next)\\s+(podcast\\s+)?episodes?\\s+(of|from)\\s+(the\\s+)?(.+?)(\\s+podcast)?$",
@@ -94,8 +94,8 @@ data class VoiceQuery(
                 FOCUS_ARTIST -> return VoiceQuery(Kind.ARTIST, extra(EXTRA_ARTIST) ?: artistName(cleaned))
                 FOCUS_ALBUM -> return VoiceQuery(Kind.ALBUM, extra(EXTRA_ALBUM) ?: cleaned)
             }
-            // The words "podcast" or "episode" win over a song focus: "Hard Fork podcast" with an
-            // audio focus is the show, not the song called "Hard Fork" (row 81 finding, 2026-12-13).
+            // The words "podcast" or "episode" win over a song focus: "Night Signal podcast" with an
+            // audio focus is the show, not the song called "Night Signal" (row 81).
             podcastQuery(cleaned)?.let { return it }
             if (focus == FOCUS_AUDIO) return VoiceQuery(Kind.SONG, cleaned)
             PLAYLIST_PREFIX.find(cleaned)?.let { return VoiceQuery(Kind.PLAYLIST, it.groupValues[3].trim()) }
@@ -127,7 +127,7 @@ data class VoiceQuery(
 }
 
 /**
- * FletchTunes: looser name matching for voice requests ("driving" finds "Driving Mix 2026",
+ * FletchTunes: looser name matching for voice requests ("running" finds "Running Mix 2026",
  * "my likes" finds "Liked songs"). Returns the index of the best candidate, or null.
  *
  * [strict] (used when the query did not say it was a playlist or an artist) only accepts a

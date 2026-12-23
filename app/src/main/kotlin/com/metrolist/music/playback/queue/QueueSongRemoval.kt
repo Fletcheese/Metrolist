@@ -27,19 +27,19 @@ data class RemovedQueueSong(
  *
  * This is one `removeMediaItem` call and nothing else. If the song is the one playing, ExoPlayer
  * moves on to the next song in play order (shuffle order when shuffled) by itself. Skipping to the
- * next song first, in the same main-thread turn, crashed the app (row 194, 2026-11-23): the seek
+ * next song first, in the same main-thread turn, crashed the app (row 194): the seek
  * and the removal reach the analytics listeners as one batch carrying two different event times,
  * and media3's PlaybackStatsListener (YouTubeHistoryReporter's) throws IllegalArgumentException
  * from `PlaybackStatsTracker.updatePlaybackState`. Upstream Metrolist's swipe also only removed.
  *
- * Removing the current song is a skip, as the Next button is (row 195, 2026-11-24): if there is a
+ * Removing the current song is a skip, as the Next button is (row 195): if there is a
  * next song and the player was paused, [postToPlayer] is handed a `play()` to run in a later
  * main-thread turn, so it never reaches the analytics listeners in the same batch as the removal.
  * While playing, ExoPlayer already carries on with the next song.
  *
  * Taking out the playing song when it is the last in play order ends the queue: ExoPlayer stops
  * at the first song, and [onLastSongRemoved] runs first so MusicService's end-of-song Autoplay
- * does not jump back into the queue (it played the second song on 11-24 at 11:14:55).
+ * does not jump back into the queue (it used to play the second song).
  */
 fun removeQueueSong(
     player: Player,

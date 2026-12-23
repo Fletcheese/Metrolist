@@ -67,7 +67,7 @@ class CarRequestsTest {
     private val singles = mutableListOf<String?>()
     private var playedLoaded = 0
 
-    private val songsILike = PlaylistEntity(id = "LPlike", name = "1.\uD83C\uDFC6 Songs I like", bookmarkedAt = LocalDateTime.now())
+    private val songsILike = PlaylistEntity(id = "LPlike", name = "3.\uD83C\uDFB8 Songs I like", bookmarkedAt = LocalDateTime.now())
     private val gym = PlaylistEntity(id = "LPgym", name = "Gym", bookmarkedAt = LocalDateTime.now())
 
     @Before

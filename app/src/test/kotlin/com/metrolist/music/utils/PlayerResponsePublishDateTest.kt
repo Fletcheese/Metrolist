@@ -16,11 +16,11 @@ class PlayerResponsePublishDateTest {
 
     @Test
     fun webRemixMicroformatOnAnUnplayableAnswer() {
-        // Trimmed from the live WEB_REMIX answer for D9nT1mSZ7Nw (HealthyGamerGG, "An Honest Talk with @LacyHimself"), 2026-12-22.
+        // The shape of a live WEB_REMIX answer.
         val response = decode(
-            ""","microformat":{"microformatDataRenderer":{"urlCanonical":"https://music.youtube.com/watch?v=D9nT1mSZ7Nw","viewCount":"106337","publishDate":"2026-05-21T13:32:24-07:00","category":"Education","uploadDate":"2026-05-21T13:32:24-07:00"}}""",
+            ""","microformat":{"microformatDataRenderer":{"urlCanonical":"https://music.youtube.com/watch?v=videobbbbb2","viewCount":"123456","publishDate":"2026-05-21T13:30:00-07:00","category":"Education","uploadDate":"2026-05-21T13:30:00-07:00"}}""",
         )
-        assertEquals("2026-05-21T13:32:24-07:00", response.publishDate)
+        assertEquals("2026-05-21T13:30:00-07:00", response.publishDate)
     }
 
     @Test

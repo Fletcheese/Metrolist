@@ -16,8 +16,8 @@ import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 
 /**
- * FletchTunes queue sync: the wire format shared with the `fletchtunes-sync` Worker
- * (fletcheese-dev `apps/fletchtunes/sync-worker/`). The server stores [QueueContent] and
+ * FletchTunes queue sync: the wire format shared with the `fletchtunes-sync` Worker.
+ * The server stores [QueueContent] and
  * [PlaybackState] as opaque JSON, so their fields are defined here only.
  */
 

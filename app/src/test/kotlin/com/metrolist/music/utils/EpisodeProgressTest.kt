@@ -35,31 +35,31 @@ class EpisodeProgressTest {
         assertTrue(EpisodeProgress.isPlayed(p))
     }
 
-    /** YouTube showed Lex #507 as played though he was 16:27 into its 2:40:26. */
+    /** YouTube shows a podcast-feed episode as played though it was left at 15:00 of 2:30:00. */
     @Test
     fun youtubePlayedDoesNotOutrankAPartWayPosition() {
-        assertEquals(10, EpisodeProgress.percent(100, 987_000L, 9626))
-        assertFalse(EpisodeProgress.isPlayed(EpisodeProgress.percent(100, 987_000L, 9626)))
+        assertEquals(10, EpisodeProgress.percent(100, 900_000L, 9000))
+        assertFalse(EpisodeProgress.isPlayed(EpisodeProgress.percent(100, 900_000L, 9000)))
         // Its length not known: nothing to show, but not played either.
-        assertNull(EpisodeProgress.percent(100, 987_000L, -1))
-        assertNull(EpisodeProgress.percent(100, 987_000L, null))
+        assertNull(EpisodeProgress.percent(100, 900_000L, -1))
+        assertNull(EpisodeProgress.percent(100, 900_000L, null))
         // In its last seconds here too, or never really started here: YouTube is believed.
-        assertEquals(100, EpisodeProgress.percent(100, 9_622_000L, 9626))
-        assertEquals(100, EpisodeProgress.percent(100, 2_000L, 9626))
+        assertEquals(100, EpisodeProgress.percent(100, 8_996_000L, 9000))
+        assertEquals(100, EpisodeProgress.percent(100, 2_000L, 9000))
         assertEquals(100, EpisodeProgress.percent(100, 0L, null))
         // Short of played, the furthest still wins.
-        assertEquals(60, EpisodeProgress.percent(60, 987_000L, 9626))
+        assertEquals(60, EpisodeProgress.percent(60, 900_000L, 9000))
     }
 
-    /** "Whichever is further along", for a video YouTube holds: its "Played" is right. */
+    /** For a video YouTube holds, the greater progress wins: its "Played" is right. */
     @Test
     fun youtubePlayedOutranksAPartWayPositionForItsOwnVideos() {
-        assertEquals(100, EpisodeProgress.percent(100, 987_000L, 9626, onYouTube = true))
-        assertEquals(100, EpisodeProgress.percent(100, 987_000L, -1, onYouTube = true))
-        assertEquals(60, EpisodeProgress.percent(60, 987_000L, 9626, onYouTube = true))
+        assertEquals(100, EpisodeProgress.percent(100, 900_000L, 9000, onYouTube = true))
+        assertEquals(100, EpisodeProgress.percent(100, 900_000L, -1, onYouTube = true))
+        assertEquals(60, EpisodeProgress.percent(60, 900_000L, 9000, onYouTube = true))
         // Started again since it was played.
-        assertEquals(10, EpisodeProgress.percent(100, 987_000L, 9626, EpisodeMarks.State.KEPT, onYouTube = true))
-        val rows = listOf(EpisodePosition("feed", 987_000L, 9626), EpisodePosition("video", 987_000L, 9626))
+        assertEquals(10, EpisodeProgress.percent(100, 900_000L, 9000, EpisodeMarks.State.KEPT, onYouTube = true))
+        val rows = listOf(EpisodePosition("feed", 900_000L, 9000), EpisodePosition("video", 900_000L, 9000))
         val refs = rows.map { EpisodeProgress.Ref(it.id, 100, null) }
         assertEquals(mapOf("feed" to 10, "video" to 100), EpisodeProgress.merge(refs, rows, mark = { null }, onYouTube = { it == "video" }))
     }
@@ -128,7 +128,7 @@ class EpisodeProgressTest {
 
     @Test
     fun syncedPositionIsSavedWhenNothingLocal() {
-        // The 12-16 case: never played on this device, stopped part-way on the other.
+        // Never played on this device, stopped part-way on the other.
         assertEquals(1_800_000L, EpisodeProgress.syncedPositionToSave(null, 1_800_000L))
         assertEquals(1_800_000L, EpisodeProgress.syncedPositionToSave(0L, 1_800_000L))
     }

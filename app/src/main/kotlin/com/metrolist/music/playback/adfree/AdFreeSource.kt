@@ -11,13 +11,12 @@ import java.time.LocalDateTime
 
 // FletchTunes (row 258): the "ad-free source" swap. A podcast-feed episode keeps its feed identity
 // (queue, listened marker, synced position), but its audio is played from the show's own YouTube
-// channel upload when a confident match exists. Design:
-// fletcheese-dev/apps/fletchtunes/ad-skip/2026-12-22-humans-lex/README.md.
+// channel upload when a confident match exists.
 // This file is the pure part: the show list, matching and position translation.
 
 /** How a feed episode is paired with its channel upload. */
 enum class AdFreeMatch {
-    /** `#507` in both titles (Lex: the title text itself differs between the two). */
+    /** `#907` in both titles (Lex: the title text itself differs between the two). */
     EPISODE_NUMBER,
 
     /** The same title once normalised (Intentionally Blank, 99% Invisible). */
@@ -86,7 +85,7 @@ object AdFreeShows {
             name = "Lex Fridman Podcast",
             podcastIds = setOf("MPSPPLWyYktBs6x7bbMLd1DDvFn-yJ9Amcatgq"),
             artistIds = setOf("UCSHZKyawb77ixDdsGog4iWA"),
-            // Feed titles start "#507 – …"; the channel's own uploads ("… | Lex Fridman Podcast #507")
+            // Feed titles start "#907 – …"; the channel's own uploads ("… | Lex Fridman Podcast #907")
             // list under the same artist and must not be swapped.
             feedTitlePattern = Regex("^#\\d+\\s"),
             channelId = "UCSHZKyawb77ixDdsGog4iWA",
@@ -94,7 +93,7 @@ object AdFreeShows {
             match = AdFreeMatch.EPISODE_NUMBER,
             translatePositions = true,
             rssUrl = "https://lexfridman.com/feed/podcast/",
-            // The upload drops the 6 to 8 minute sponsor block: 344 to 493 s shorter on #501 to #507.
+            // The upload drops the 6 to 8 minute sponsor block: 344 to 493 s shorter on the episodes measured.
             ytMinusFeedSeconds = -900L..0L,
         )
 
@@ -131,8 +130,7 @@ object AdFreeShows {
             datesRssUrl = "https://feeds.simplecast.com/BqbsxVfO",
         )
 
-    // Row 258, second pass (2026-12-22): the other subscriptions were checked against their channels.
-    // Evidence: fletcheese-dev/apps/fletchtunes/adfree-source/2026-12-22-more/.
+    // Row 258, second pass: two more shows whose feed and channel were compared.
 
     val HARDCORE_HISTORY =
         AdFreeShow(
@@ -140,7 +138,7 @@ object AdFreeShows {
             name = "Dan Carlin's Hardcore History",
             podcastIds = setOf("MPSPPLUnh6n4ekMK-mq_-vFeuR3LaCdGA52OXZ"),
             artistIds = emptySet(),
-            // Feed titles: "Show 74 - Mania for Subjugation IV".
+            // Feed titles: "Show 94 - The Long Winter IV".
             feedTitlePattern = Regex("^\\s*Show\\s+\\d{1,3}\\s*[-–—:]"),
             channelId = "UC3RcjbuyF5M1U4R62zjE3hg",
             channelName = "Dan Carlin",
@@ -153,7 +151,7 @@ object AdFreeShows {
             feedNumberPattern = Regex("^\\s*Show\\s+(\\d{1,3})\\b", RegexOption.IGNORE_CASE),
             // The channel titles them "Show 74 - …", "Dan Carlin's Hardcore History 72 …",
             // "… Hardcore History Episode 64 …" or "Hardcore History Ep68 – …". Its Addendum uploads
-            // ("EP34 Atomic Accountability") have none of these and never match.
+            // ("EP34 Quiet Harbours") have none of these and never match.
             uploadNumberPattern =
                 Regex("(?:^\\s*Show\\s+|Hardcore History\\s*(?:Episode|Ep\\.?)?\\s*)(\\d{1,3})\\b", RegexOption.IGNORE_CASE),
             uploadMarker = null,
@@ -175,7 +173,7 @@ object AdFreeShows {
             rssUrl = null,
             // The upload is 149 to 150 s shorter than the feed's itunes:duration on every exact match,
             // and the served feed adds about 250 s of inserted ads on top. Some uploads are retitled
-            // ("What REALLY Makes Your Muscles Grow"); those episodes play the feed.
+            // ("What REALLY Makes Bread Rise"); those episodes play the feed.
             ytMinusFeedSeconds = -400L..30L,
             datesRssUrl = "https://feeds.megaphone.fm/sciencevs",
         )
@@ -237,17 +235,17 @@ data class Chapter(
 )
 
 object AdFreeMatching {
-    /** Lex feed titles: "#507 – Anthropic, …". */
+    /** Lex feed titles: "#907 – Night Trains, …". */
     val HASH_FEED_NUMBER = Regex("^\\s*#(\\d{1,5})\\b")
 
-    /** Lex channel titles: "Future of AI … | Lex Fridman Podcast #507". */
+    /** Lex channel titles: "The Future of Rail … | Lex Fridman Podcast #907". */
     val HASH_UPLOAD_NUMBER = Regex("#(\\d{1,5})\\b")
 
-    /** Lex feed titles: "#507 – Anthropic, …". */
+    /** Lex feed titles: "#907 – Night Trains, …". */
     fun feedEpisodeNumber(title: String): Int? =
         HASH_FEED_NUMBER.find(decodeEntities(title))?.groupValues?.get(1)?.toIntOrNull()
 
-    /** Channel titles: "Future of AI … | Lex Fridman Podcast #507" (the last number wins). */
+    /** Channel titles: "The Future of Rail … | Lex Fridman Podcast #907" (the last number wins). */
     fun uploadEpisodeNumber(title: String): Int? =
         HASH_UPLOAD_NUMBER.findAll(decodeEntities(title)).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
 
@@ -359,7 +357,7 @@ object AdFreeMatching {
         return dates.firstOrNull()?.takeIf { first -> dates.all { it?.toLocalDate() == first.toLocalDate() } }
     }
 
-    /** "2:40:26", "40:26" or "9626". */
+    /** "2:41:30", "41:30" or "9690". */
     fun parseDuration(text: String): Long? {
         val parts = text.trim().split(':')
         if (parts.isEmpty() || parts.size > 3) return null
@@ -373,7 +371,7 @@ object AdFreeMatching {
 
     /**
      * Chapters from a description, in the RSS form "(03:04) – Sponsors, …" (HTML) or the YouTube form
-     * "3:18 - Engineering behind Claude". Only a run that starts at 0:00 counts as the outline.
+     * "3:18 - How night trains work". Only a run that starts at 0:00 counts as the outline.
      */
     fun parseChapters(description: String): List<Chapter> {
         // Some feeds escape the HTML instead of wrapping it in CDATA.

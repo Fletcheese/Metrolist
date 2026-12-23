@@ -217,7 +217,7 @@ class InnerTube(
      * was sent.
      *
      * FletchTunes (row 252): about 30 s of a podcast-feed episode, reported here and on the session,
-     * made YouTube show the whole episode as played (12-23). So one that YouTube serves from the
+     * made YouTube show the whole episode as played. So one that YouTube serves from the
      * publisher, or an [episode] it gives no true length for, is not reported at all until it is
      * [finishing].
      */

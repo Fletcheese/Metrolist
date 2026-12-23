@@ -27,7 +27,7 @@ class QueuesViewModel
 constructor(
     val queueBoard: QueueBoard,
 ) : ViewModel() {
-    // Pinned queues first (FletchTunes, 2026-12-13); each group most recently played first.
+    // Pinned queues first (FletchTunes); each group most recently played first.
     val activeQueues = combine(queueBoard.activeQueues, queueBoard.pinnedIds) { queues, pinned -> pinnedFirst(queues, pinned) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val pinnedIds = queueBoard.pinnedIds

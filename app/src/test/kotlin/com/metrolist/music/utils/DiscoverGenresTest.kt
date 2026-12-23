@@ -319,7 +319,7 @@ class DiscoverGenresTest {
     }
 
     @Test
-    fun `rows cover the genres Fletcher asked for`() {
+    fun `rows cover the main genres`() {
         val titles = DiscoverGenres.ROWS.map { it.title }
         listOf("Indie", "Jazz", "Metal", "Rock", "Classic rock", "Piano", "Jazz focus", "Indie chill").forEach {
             assertTrue(it, it in titles)

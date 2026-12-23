@@ -12,7 +12,7 @@ import com.metrolist.music.constants.QueueSyncDeviceNameKey
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 
-/** The phone's own name ("OnePlus 6T"), as set in Android's About phone, else its model. */
+/** The phone's own name, as set in Android's About phone, else its model. */
 fun systemDeviceName(context: Context): String =
     runCatching { Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) }
         .getOrNull()

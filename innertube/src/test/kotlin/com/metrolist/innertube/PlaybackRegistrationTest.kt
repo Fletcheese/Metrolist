@@ -151,9 +151,9 @@ class PlaybackRegistrationTest {
                 assertEquals(if (reported) 2 else 1, engine.requestHistory.size)
 
                 val finishing = checkNotNull(api.registerPlayback("ep", "end", episode = true, finishing = true))
-                assertTrue(finishing.markWatched(knownLengthSeconds = 9626))
+                assertTrue(finishing.markWatched(knownLengthSeconds = 9000))
                 val ping = engine.requestHistory.last().url.parameters
-                val expected = if (length == "600") listOf("600", "599.000", "599.000") else listOf("9626", "9625.000", "9625.000")
+                val expected = if (length == "600") listOf("600", "599.000", "599.000") else listOf("9000", "8999.000", "8999.000")
                 assertEquals(expected, listOf(ping["len"], ping["et"], ping["cmt"]))
                 assertEquals("0.000", ping["st"])
             }

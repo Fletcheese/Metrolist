@@ -17,19 +17,19 @@ class EpisodeReportsTest {
         assertNull(EpisodeReports.trueLength(null, "600"))
         assertNull(EpisodeReports.trueLength(0, null))
         // The URL's own length is the one the reports go out with.
-        assertNull(EpisodeReports.trueLength(9626, "0"))
-        assertNull(EpisodeReports.trueLength(9626, "30"))
-        assertNull(EpisodeReports.trueLength(9626, ""))
+        assertNull(EpisodeReports.trueLength(9000, "0"))
+        assertNull(EpisodeReports.trueLength(9000, "30"))
+        assertNull(EpisodeReports.trueLength(9000, ""))
     }
 
     @Test
     fun `a podcast-feed episode is never reported part-way`() {
         assertFalse(EpisodeReports.mayReportPartWay(fromPublisher = true, episode = true, length = null))
-        assertFalse(EpisodeReports.mayReportPartWay(fromPublisher = true, episode = true, length = 9626))
-        assertFalse(EpisodeReports.mayReportPartWay(fromPublisher = true, episode = false, length = 9626))
+        assertFalse(EpisodeReports.mayReportPartWay(fromPublisher = true, episode = true, length = 9000))
+        assertFalse(EpisodeReports.mayReportPartWay(fromPublisher = true, episode = false, length = 9000))
         assertFalse(EpisodeReports.mayReportPartWay(fromPublisher = false, episode = true, length = null))
         // An episode or upload YouTube holds, and any song, as before.
-        assertTrue(EpisodeReports.mayReportPartWay(fromPublisher = false, episode = true, length = 9229))
+        assertTrue(EpisodeReports.mayReportPartWay(fromPublisher = false, episode = true, length = 8600))
         assertTrue(EpisodeReports.mayReportPartWay(fromPublisher = false, episode = false, length = null))
     }
 }

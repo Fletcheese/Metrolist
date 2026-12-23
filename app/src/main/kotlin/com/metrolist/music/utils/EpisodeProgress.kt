@@ -19,10 +19,10 @@ import com.metrolist.music.playback.queue.PodcastQueue
  * played (its progress is then 100), when it played to its end here, or when it was marked watched
  * ([EpisodeMarks]). However far along it is otherwise, it is part-played and stays.
  *
- * YouTube's "Played" counts for a video YouTube holds itself, however far it got here: whichever is
- * further along. For a podcast-feed episode, or while it is not known which it is, it does not count
+ * YouTube's "Played" counts for a video YouTube holds itself, however far it got here: the greater
+ * progress wins. For a podcast-feed episode, or while it is not known which it is, it does not count
  * while the position saved here is part-way: older builds made YouTube show those as played after
- * half a minute, and an episode he is part-way through is one he wants to finish. Taking an episode out of the queues needs more still, see
+ * half a minute, and an episode left part-way is one still to finish. Taking an episode out of the queues needs more still, see
  * QueueBoard.playedForRemoval.
  */
 object EpisodeProgress {
@@ -62,7 +62,7 @@ object EpisodeProgress {
     fun isPlayed(percent: Int?): Boolean = percent != null && percent >= PLAYED_PERCENT
 
     /**
-     * Whether the position saved here says he is part-way: started, and not in the last few
+     * Whether the position saved here is part-way: started, and not in the last few
      * seconds. With no length to compare it to, any saved position does.
      */
     fun isPartWay(

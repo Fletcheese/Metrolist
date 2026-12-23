@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PodcastSeekTest {
-    private fun item(isEpisode: Boolean) = MediaMetadata(id = "919XuYNqyjw", title = "t", artists = emptyList(), duration = 100, isEpisode = isEpisode)
+    private fun item(isEpisode: Boolean) = MediaMetadata(id = "videoaaaaa1", title = "t", artists = emptyList(), duration = 100, isEpisode = isEpisode)
 
     @Test
     fun forwardIsThirtyAndBackIsFifteenSeconds() {

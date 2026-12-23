@@ -47,8 +47,8 @@ class WatchedReportsTest {
 
     @Test
     fun `the length goes with the report, after a restart too`() = runBlocking {
-        reports().add("a", listOf("a"), 0, lengthSeconds = 9626)
-        assertEquals(9626L, reports().pending().single().lengthSeconds)
+        reports().add("a", listOf("a"), 0, lengthSeconds = 9000)
+        assertEquals(9000L, reports().pending().single().lengthSeconds)
     }
 
     @Test

@@ -13,8 +13,8 @@ import androidx.room.PrimaryKey
 
 /**
  * One parallel, independently-persisted playback queue ("QueueBoard" entry in OuterTune's
- * terms). Unlike OuterTune there is no hard cap on the number of rows here (Fletcher opted
- * out of the 1-30 cap-with-oldest-dropped default) — instead, a queue that hasn't been played
+ * terms). Unlike OuterTune there is no hard cap on the number of rows here (OuterTune
+ * keeps 1 to 30 and drops the oldest) — instead, a queue that hasn't been played
  * from in [ARCHIVE_AFTER_MS] is flipped to [archived] by a periodic sweep
  * (see `playback/queue/QueueBoard.kt`), which hides it from the main list without deleting it.
  *

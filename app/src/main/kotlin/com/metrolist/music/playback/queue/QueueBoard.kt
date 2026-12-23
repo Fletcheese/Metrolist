@@ -85,7 +85,7 @@ class QueueBoard @Inject constructor(
     val activeQueues: Flow<List<QueueEntity>> = queueDao.getActiveQueues()
     val archivedQueues: Flow<List<QueueEntity>> = queueDao.getArchivedQueues()
 
-    // FletchTunes (2026-12-13): pinned queues, and queues archived by hand (QueueFlags.kt). The
+    // FletchTunes: pinned queues, and queues archived by hand (QueueFlags.kt). The
     // `archived` column stays the display flag: archived by hand, or by the weekly sweep.
     private val pins = QueueIdSet(File(context.filesDir, "queue_pinned_ids"))
     private val handArchived = QueueIdSet(File(context.filesDir, "queue_archived_ids"))
@@ -613,7 +613,7 @@ class QueueBoard @Inject constructor(
         }
     }
 
-    // ---- Podcasts queue (2026-12-13, see PodcastQueue.kt) ------------------------------------
+    // ---- Podcasts queue (see PodcastQueue.kt) ------------------------------------------------
 
     /**
      * Puts [episode] in the Podcasts queue (making the queue if there is none, pinned, and bringing
@@ -1470,7 +1470,7 @@ class QueueBoard @Inject constructor(
      * Row 252: an episode's own position (song.playbackPosition, which the listened marker and
      * restoreEpisodePosition read) is kept per device, and the synced queue's position is the only
      * copy of another device's. Starting another episode in the Podcasts queue resets that queue
-     * position to 0, so it was lost: on 12-16 the 6T reached the episode the Pixel had stopped in
+     * position to 0, so it was lost: one device reached the episode another had stopped in
      * with nothing to resume from. Saving the synced current episode's position as it arrives
      * keeps it whatever later happens to the queue (furthest wins, see
      * [EpisodeProgress.syncedPositionToSave]). Call inside the mutex, on the IO dispatcher.

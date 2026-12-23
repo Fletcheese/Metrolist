@@ -11,8 +11,6 @@ import com.metrolist.music.utils.EpisodeProgress
  * FletchTunes: the one pinned "Podcasts" queue. Starting a single episode puts it here instead of
  * minting a queue per show, list or search result; a finished episode drops out. Pure rules, so
  * they are unit-tested on their own (PodcastQueueTest); QueueBoard and MusicService apply them.
- *
- * Design notes: fletcheese-dev `apps/fletchtunes/podcast-queue/2026-12-13/design.md`.
  */
 object PodcastQueue {
     /** Fixed, so every device makes the same queue rather than one each. */
@@ -74,7 +72,7 @@ object PodcastQueue {
     }
 
     /**
-     * Android Auto and voice (2026-12-13, design question 5): the item a car tap or a resolved
+     * Android Auto and voice: the item a car tap or a resolved
      * search picked, when it is an episode. The caller then starts it in the Podcasts queue, by
      * the same rules as an in-app tap; anything else (music, a Shuffle tile, an id that was not
      * found, so [index] is -1) keeps the old path.

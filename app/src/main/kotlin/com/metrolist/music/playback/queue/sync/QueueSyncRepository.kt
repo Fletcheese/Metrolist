@@ -49,7 +49,7 @@ data class SyncConflict(
 )
 
 /**
- * FletchTunes queue sync: keeps every queue the same on all of Fletcher's devices through the
+ * FletchTunes queue sync: keeps every queue the same on all of the user's devices through the
  * `fletchtunes-sync` Worker. Local Room stays the source of truth for playback, and nothing here
  * ever waits on the network on the main thread or blocks playback; a failed sync is retried.
  *

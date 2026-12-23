@@ -1,12 +1,10 @@
 # FletchTunes queues: persistence bug and OuterTune-style queues
 
-Research only, done on 2026-10-24 on the Windows box. No code has been changed. This file is the handover for a fresh Claude session on the Linux box, which has no memory of that conversation. Read `CLAUDE.md` (build environment, device) and `AGENTS.md` (repo rules) first.
+This is the research from before any queue code was changed. Read `CLAUDE.md` (build environment) and `AGENTS.md` (repo rules) first.
 
-## What Fletcher asked
+## Goal
 
-> "FletchTunes forgets my queue when it closed. Can we remember queues? The app I used to use was called 'OuterTune' and it had this neat parallel queue management system. Can we do something similar?"
-
-So there are two asks: fix the lost queue (a bug), and add multiple remembered queues (a feature).
+The queue was sometimes lost when the app closed. There are two parts: fix the lost queue (a bug), and add several remembered queues that can be switched between, as OuterTune has (a feature).
 
 ## How queue persistence works today
 
@@ -35,7 +33,7 @@ All in `app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt`. Line 
 
 ## Reproduce BEFORE fixing
 
-Do not change code until one of these reproduces. The debug build is debuggable, so `run-as` works. Package: `com.metrolist.music.debug`. `adb` is at `/home/fletch/Android/Sdk/platform-tools/adb` (not on PATH).
+Do not change code until one of these reproduces. The debug build is debuggable, so `run-as` works. Package: `com.metrolist.music.debug`. `adb` is at `<Android SDK path>/platform-tools/adb`.
 
 - Settings › Player: note whether "Persistent queue" and "Stop music on task clear" are on.
 - Logs: `adb logcat -v time MusicService:* AndroidRuntime:E *:S`, and in a second terminal `adb logcat -b events | grep -E "am_kill|am_proc_died"`. Watch for "Queue saved successfully", "Skipping queue save", "Failed to read persisted queue, clearing data".
@@ -47,7 +45,7 @@ Do not change code until one of these reproduces. The debug build is debuggable,
   - (d) pause, background, then `adb shell am kill com.metrolist.music.debug`
   - (e) reboot
   - (f) install a new build over the old one
-- OnePlus battery management: `adb shell dumpsys deviceidle whitelist` and `adb shell cmd appops get com.metrolist.music.debug RUN_ANY_IN_BACKGROUND`.
+- The phone's battery management: `adb shell dumpsys deviceidle whitelist` and `adb shell cmd appops get com.metrolist.music.debug RUN_ANY_IN_BACKGROUND`.
 
 ## Plan
 
@@ -102,103 +100,43 @@ Merge and dedupe rules, live editing of inactive queues, OuterTune's shuffle mod
   - Room tables `queue` and `queue_song_map` (`db/daos/QueueDao.kt`, `saveQueue` in `DatabaseDao.kt`)
   - UI: `ui/player/Queue.kt`, `ui/dialog/QueueDialogs.kt`
 
-## Build and install (Linux box)
+## Build and install
 
-With the OnePlus 6T on USB:
+With a test phone on USB:
 
 ```bash
-JAVA_HOME=/home/fletch/.jdks/jbr-21.0.11 ANDROID_HOME=/home/fletch/Android/Sdk ./gradlew :app:installFossDebug
+JAVA_HOME=<JDK path> ANDROID_HOME=<Android SDK path> ./gradlew :app:installFossDebug
 ```
 
 It installs as `com.metrolist.music.debug`. It must be signed with the same debug key as the installed app (`app/persistent-debug.keystore` if present, otherwise `~/.android/debug.keystore`), or the install fails, and uninstalling first wipes the app's data, queue included. See item 1 in `FLETCHTUNES-TODO.md`.
 
-## Open questions for Fletcher
+## Open questions
 
 Answer these before Phase 1 or 2.
 
-1. What does "closed" mean: back button, swiped from recents, phone restart, reopening hours later? Does it happen right after installing a new build?
+1. What counts as "closed": back button, swiped from recents, phone restart, reopening hours later? Does it happen right after installing a new build?
 2. Is the whole queue gone (empty player), or replaced by something newly started?
 3. Is Settings › Player › Persistent queue on? Is Stop music on task clear on?
 4. Option 2a (recent queues) or 2b (full OuterTune port)?
 
-## Live repro (2026-10-24, Linux box, OnePlus 6T)
+## Test on a phone
 
-Phone was USB-connected, FletchTunes debug already installed at current HEAD
-(`d77e3046`, versionCode 153, `lastUpdateTime` matches the commit time, so the
-build under test is current). A real session was already in progress: queue
-size 57, paused, position 107397 ms, active item id 7 ("Lizzo: NPR Music Tiny
-Desk Concert").
+Tested on the debug build at `d77e3046`.
 
-**Blocker:** the phone's screen was locked with a pattern/fingerprint
-(trust-agent "on-body" lock had lapsed — `dumpsys trust` showed
-`deviceLocked=1`). Per this repo's own `CLAUDE.md` ("do not attempt to
-dismiss a secured (PIN/pattern) lock screen — ask Fletch to unlock it"), I
-did not try to bypass it. That rules out driving the UI (tapping into the
-queue to add/remove/reorder a song), so the specific case Fletcher asked for
-— edit the queue, then kill within the ~60 s save window (case c/d) — could
-**not** be completed end-to-end live in this session.
+**Force-stop with no recent edit (case c): the queue came back exactly.** With a paused queue loaded, `adb shell am force-stop com.metrolist.music.debug` left the three persisted files untouched (same md5sums), and after a relaunch `dumpsys media_session` showed the same queue size, item and position.
+`logcat` had no corruption or clear-data warnings.
+This is evidence against hypothesis 1 as a general cause.
+It does not clear it for case (f), a new build installed over an old file, which still needs its own test.
 
-**What I did run (case c, no screen needed):**
+**Edit, then kill within the 60 s save window (cases c and d with an edit): not run.** It needs an unlocked screen to edit the queue.
 
-1. Captured state via `dumpsys media_session`: size=57, state=2 (paused),
-   position=107397, item id=7; and `md5sum` of all three persisted files.
-2. `adb shell am force-stop com.metrolist.music.debug` — a harder kill than
-   `am kill` (fully stops the process, not just low-memory reclaim).
-3. Confirmed the files were untouched by the kill itself (same md5sums).
-4. Relaunched via `am start` (activity queues behind the lock screen, not
-   visible, but the service/process still comes up and restores).
-5. `dumpsys media_session` again: size=57, state=2, position=107397, item
-   id=7, same metadata — **exact restore**, no data loss.
-6. Checked `logcat` across the whole cycle: no corruption/clear-data
-   warnings; "Queue saved successfully" fired normally once playback resumed
-   after restore.
+**The code at `d77e3046`:**
 
-**Conclusion of what was tested:** with no edit in the last 60 s before the
-kill, force-stop → restore round-trips perfectly in the current build. This
-is live evidence against hypothesis 1 (corruption / unreadable file) as a
-general cause — the file read back fine, no `serialVersionUID` mismatch bit
-us here because no new build was installed between save and restore. It does
-not clear hypothesis 1 for the "new build installed, old file present" case
-(f) — that needs a real reinstall-over-existing-data test, which is screen-
-independent and still worth doing.
+- `MusicService.onEvents()` (about l.2778-2801): `EVENT_TIMELINE_CHANGED` and `EVENT_POSITION_DISCONTINUITY` still only set `currentMediaMetadata.value = player.currentMetadata` and never call `saveQueueToDisk()`. So the mechanism of hypothesis 3 is there: a queue edit that does not also trigger `onMediaItemTransition` or `onPlaybackStateChanged` is not saved until the 60 s timer or `onDestroy`.
+- `playQueue()` (about l.1788-1799): the "player not initialized yet" branch still re-calls itself as `playQueue(queue, playWhenReady)`, dropping `restoringQueue`. The player may not be ready on any cold-start restore, so this is more than minor: check whether it resets shuffle on restore, separately from the lost queue.
 
-**Code re-check against current `d77e3046` (not just the stale `838473b45`
-line numbers from the first pass):**
-
-- `MusicService.onEvents()` (now ~l.2778-2801): `EVENT_TIMELINE_CHANGED` /
-  `EVENT_POSITION_DISCONTINUITY` still only does
-  `currentMediaMetadata.value = player.currentMetadata` — it still never
-  calls `saveQueueToDisk()`. Hypothesis 3's mechanism is confirmed present,
-  unchanged by the upstream merge: a queue edit (add/remove/move/play next)
-  that doesn't also trigger `onMediaItemTransition` or
-  `onPlaybackStateChanged` is invisible to the save path until the 60 s
-  timer or `onDestroy`.
-- `playQueue()` (now ~l.1788-1799): the "player not initialized yet" branch
-  still re-calls itself as `playQueue(queue, playWhenReady)`, dropping
-  `restoringQueue`. Confirmed still present. This branch is plausible on
-  *every* cold-start restore (player may not be ready yet when
-  `onCreate`'s restore call fires), so it's more than "minor" — worth
-  rechecking whether it reproduces as a shuffle-reset-on-restore symptom,
-  separate from the "queue forgotten" complaint.
-
-**Net assessment:** hypothesis 3 (edit not saved within the window) is now
-the best-supported explanation — baseline persistence/restore works, and the
-code path that would drop an un-timered edit is confirmed still live — but
-it is *not yet confirmed by the literal live repro Fletcher asked for*
-(make an edit, kill within 60 s, see the edit specifically lost). That step
-needs either the phone unlocked so a scripted `input tap` sequence can drive
-an add/remove/reorder, or Fletcher running the matrix himself (case c/d with
-an actual queue edit, in Settings › Player check Persistent queue / Stop on
-task clear beforehand) and reporting what he sees.
+**Assessment:** hypothesis 3 (an edit not saved in time) is the best-supported explanation, but it is not confirmed until an edit is seen to be lost after a kill within 60 s.
 
 ## Status and next step
 
-No code changed. Phase 1 (persistence fix) is **not started** — per
-Fletcher's explicit instruction, the fix should not be written until the
-live repro confirms root cause, and the edit-then-kill case specifically
-could not be run due to the locked device. Next: either (a) Fletcher unlocks
-the phone or hands over a PIN/pattern he's comfortable having scripted, so
-the edit+kill repro can be completed, or (b) Fletcher runs that one case
-himself and reports the result, or (c) if he's comfortable proceeding on the
-strength of the code-confirmed mechanism + baseline live test above, say so
-explicitly and Phase 1 can start from there.
+At the time of this research no code had been changed. Next: run the edit-then-kill case, then start Phase 1 once it confirms the cause.

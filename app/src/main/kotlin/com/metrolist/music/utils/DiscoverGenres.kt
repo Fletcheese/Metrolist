@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
- * FletchTunes "Discover" group: one row per genre and mood Fletcher likes, each opening one of
+ * FletchTunes "Discover" group: one row per genre and mood in [ROWS], each opening one of
  * YouTube Music's own curated playlists. Nothing is stored: a row is resolved when it is tapped
  * (Library > Playlists) or browsed (Android Auto > Playlists > Discover), so it follows whatever
  * YouTube is featuring that day. A resolved id is kept in memory for [CACHE_MS] so a car browse

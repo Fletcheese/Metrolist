@@ -202,7 +202,7 @@ fun AppearanceSettings(
     val (defaultOpenTab, onDefaultOpenTabChange) =
         rememberEnumPreference(
             DefaultOpenTabKey,
-            // Fletcher's call: FletchTunes opens straight to the Queues tab by default now
+            // FletchTunes opens straight to the Queues tab by default now
             // (still just a preference - pick Home/Search/Library instead here if you want).
             defaultValue = NavigationTab.QUEUES,
         )

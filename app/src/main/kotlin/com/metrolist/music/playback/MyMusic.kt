@@ -22,7 +22,7 @@ object MyMusic {
 
     /**
      * The playlist that is My music: [chosenId] if it still exists, else one named "Songs I like"
-     * leaving aside a leading number and emoji ("1.🏆 Songs I like"), else one whose name has those
+     * leaving aside a leading number and emoji ("3.🎸 Songs I like"), else one whose name has those
      * words in it. The first in the order given wins a tie. Null if there is none.
      */
     fun <T> choose(playlists: List<T>, chosenId: String?, id: (T) -> String, name: (T) -> String): T? {

@@ -80,15 +80,15 @@ class ContinueListeningTest {
         assertEquals(listOf(99, 50), picked.map { it.percent })
     }
 
-    /** Row 252: Lex #507, 16:27 in, which YouTube shows as played. */
+    /** Row 252: an episode part-way here, which YouTube shows as played. */
     @Test
     fun partWayHereStaysThoughYouTubeSaysPlayed() {
-        val rows = listOf(local("507", 987_000L, durationSeconds = 9626), local("noLength", 48_770L, durationSeconds = -1))
-        val picked = ContinueListening.pick(rows, listOf(feed("507", 100, durationSeconds = null), feed("noLength", 100, durationSeconds = null)))
-        assertEquals(listOf("507", "noLength"), ids(picked))
+        val rows = listOf(local("partWay", 900_000L, durationSeconds = 9000), local("noLength", 45_000L, durationSeconds = -1))
+        val picked = ContinueListening.pick(rows, listOf(feed("partWay", 100, durationSeconds = null), feed("noLength", 100, durationSeconds = null)))
+        assertEquals(listOf("partWay", "noLength"), ids(picked))
         assertEquals(listOf(10, 0), picked.map { it.percent })
         // A video YouTube holds, finished there.
-        assertEquals(listOf("noLength"), ids(ContinueListening.pick(rows, listOf(feed("507", 100)), onYouTube = { it == "507" })))
+        assertEquals(listOf("noLength"), ids(ContinueListening.pick(rows, listOf(feed("partWay", 100)), onYouTube = { it == "partWay" })))
     }
 
     @Test
@@ -114,8 +114,8 @@ class ContinueListeningTest {
     fun showNameFallsBackToFeedThenAlbumName() {
         val fromFeed = ContinueListening.pick(listOf(local("a", 600_000L, artist = null)), listOf(feed("a", 20)))
         assertEquals("Feed show", fromFeed.single().item.artists.single().name)
-        val fromAlbum = ContinueListening.pick(listOf(local("b", 600_000L, artist = null, albumName = "Humans")), emptyList())
-        assertEquals("Humans", fromAlbum.single().item.artists.single().name)
+        val fromAlbum = ContinueListening.pick(listOf(local("b", 600_000L, artist = null, albumName = "Some Show")), emptyList())
+        assertEquals("Some Show", fromAlbum.single().item.artists.single().name)
         assertTrue(fromAlbum.single().item.isEpisode)
     }
 }

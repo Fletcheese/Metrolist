@@ -9,7 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 
 /**
- * FletchTunes (row 198, 2026-11-25): when a queue runs out (its last song in play order finished
+ * FletchTunes (row 198): when a queue runs out (its last song in play order finished
  * and repeat is off), it goes back to its first song, paused at 0:00, so the next Play starts the
  * queue again instead of replaying the finished last song. "First" is the first song in play
  * order, so a shuffled queue starts its shuffle order again.
@@ -17,8 +17,7 @@ import androidx.media3.common.Player
  * Before this, the player sat at the end of the last song: the play buttons replayed media index 0
  * (not the first in shuffle order) only while the player was still in its ended state, and the
  * media session, a reopened app and the other devices all resumed the finished last song, because
- * QueueBoard saved and the queue sync sent the last index with its position at the end
- * ("Bass Persuades", 23 songs, synced at index 22 at 231.2 s of 232 s).
+ * QueueBoard saved and the queue sync sent the last index with its position at the end.
  *
  * The pause and the seek each run in their own later main-thread turn through [postToPlayer], so
  * no two player changes reach the analytics listeners as one batch (the row 194 crash). Either step

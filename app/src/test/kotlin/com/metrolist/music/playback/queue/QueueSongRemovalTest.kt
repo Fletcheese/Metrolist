@@ -139,7 +139,7 @@ class QueueSongRemovalTest {
 
     @Test
     fun removingThePausedCurrentSongPlaysTheNextOneInALaterTurn() {
-        // Row 195: Fletcher swiped away the current song while paused (tablet, 11-24 09:03:07);
+        // Row 195: when the current song was swiped away while paused,
         // the next song loaded but stayed paused. Removing it is a skip, like the Next button.
         val rec = RecordingPlayer(listOf("A", "B", "C"), current = 1, playWhenReady = false)
         val posted = mutableListOf<Runnable>()
@@ -172,7 +172,7 @@ class QueueSongRemovalTest {
 
     @Test
     fun removingThePlayingLastSongTellsTheServiceBeforeTheRemoval() {
-        // 11-24 11:14:55: the end that followed made MusicService's Autoplay play the 2nd song.
+        // The end that followed made MusicService's Autoplay play the 2nd song.
         val rec = RecordingPlayer(listOf("A", "B", "C"), current = 2, playWhenReady = true)
         var callsAtSignal = -1
         removeQueueSong(rec.player, 2, "C", onLastSongRemoved = { callsAtSignal = rec.writes().size })
