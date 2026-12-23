@@ -351,7 +351,7 @@ class MusicService :
      */
     private var boardQueueGeneration = 0
 
-    /** The last [boardQueueGeneration] whose QueueBoard row is known (or could not be made). */
+    /** The last [boardQueueGeneration] whose QueueBoard row is known; behind it while a queue is loading. */
     private var settledBoardGeneration = 0
 
     private lateinit var audioManager: AudioManager
@@ -5600,7 +5600,10 @@ class MusicService :
             demotePendingAutoplay()
             val firstNewIndex = player.mediaItemCount
             player.addMediaItems(new)
-            appendToShuffleOrder(firstNewIndex, inOrder = true)
+            // While an online playlist has pages to come, these are mostly those pages: shuffled,
+            // as the page loader would have.
+            val source = currentQueue
+            appendToShuffleOrder(firstNewIndex, inOrder = !(source is YouTubePlaylistQueue && source.hasNextPage()))
             addingPlaylistSongs = false
             syncActiveQueueToBoard(played = player.playWhenReady)
             addingPlaylistSongs = true

@@ -1,6 +1,6 @@
 # FletchTunes: what this fork changes
 
-FletchTunes is Fletch's personal fork of [Metrolist](https://github.com/MetrolistGroup/Metrolist), the YouTube Music client for Android. It is built for one person's daily listening and is not published as an app. Everything below is on `main`; upstream Metrolist is merged in from time to time. Last updated 22 December 2026.
+FletchTunes is Fletch's personal fork of [Metrolist](https://github.com/MetrolistGroup/Metrolist), the YouTube Music client for Android. It is built for one person's daily listening and is not published as an app. Everything below is on `main`; upstream Metrolist is merged in from time to time. Last updated 23 December 2026.
 
 ## Where it stands
 
@@ -9,6 +9,8 @@ A debug build is in daily use on Fletch's phone. Queues, the scaled-down app, of
 ## What's different from Metrolist
 
 **Parallel queues.** Like OuterTune, the app keeps several named queues and remembers them across restarts. A Queues tab lists them with "Song N of M", and you can open, rename, switch, delete, or merge one queue into another. Starting something new makes a new queue instead of overwriting the one you were on, and a queue resumes mid-song, or "Play from beginning" in its menu starts its first song at 0:00.
+
+**A playlist keeps its queue.** Play or Shuffle on a playlist opens the queue it already has and carries on at the song and second you left; Shuffle on a queue that was not shuffled keeps the current song and shuffles the rest. Tapping a song in the playlist plays it in that same queue. A song added to the playlist, by hand or by YouTube sync, joins the end of its queue; taking a song out of the playlist leaves the queue alone. It works the same from the playlist page, the library menus, the widget and Android Auto.
 
 **The queue holds only what you started.** Tapping a song, album or playlist puts just that in the queue. Radio suggestions sit in a separate Autoplay section below it and only play once the queue runs out. A shuffle order is picked once and kept across switches and restarts. Each queue also remembers the order it was made in, and "Restore original order" on its page turns shuffle off and puts it back, with songs added later at the end, on every device.
 
