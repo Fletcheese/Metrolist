@@ -56,25 +56,28 @@ class ContinueListeningTest {
     }
 
     @Test
-    fun dropsEpisodesPlayedLocallyOrOnYouTube() {
+    fun dropsOnlyPlayedEpisodes() {
         val rows =
             listOf(
-                // within a minute of the end: played
-                local("endLocal", 3_570_000L),
-                // locally 10%, but YouTube says 97%: played
+                // played to its end
+                local("endLocal", 3_600_000L),
+                // locally 10%, but played on YouTube
                 local("endYouTube", 360_000L),
                 // played per the in-memory hint from another list
                 local("endHint", 360_000L),
+                local("marked", 360_000L),
+                local("nearlyDone", 3_570_000L),
                 local("half", 1_800_000L),
             )
         val picked =
             ContinueListening.pick(
                 rows,
-                listOf(feed("endYouTube", 97)),
-                youtubeHint = { if (it == "endHint") 99 else null },
+                listOf(feed("endYouTube", 100), feed("markedOnYouTube", 40)),
+                youtubeHint = { if (it == "endHint") 100 else null },
+                mark = { if (it.startsWith("marked")) EpisodeMarks.State.FINISHED else null },
             )
-        assertEquals(listOf("half"), ids(picked))
-        assertEquals(50, picked.single().percent)
+        assertEquals(listOf("nearlyDone", "half"), ids(picked))
+        assertEquals(listOf(99, 50), picked.map { it.percent })
     }
 
     @Test

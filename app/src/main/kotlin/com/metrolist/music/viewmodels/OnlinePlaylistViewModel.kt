@@ -69,9 +69,6 @@ class OnlinePlaylistViewModel @Inject constructor(
     val dbPlaylist = database.playlistByBrowseId(playlistId)
         .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-    /** FletchTunes: New Episodes gets the "Hide played" filter. */
-    val isNewEpisodes = normalizedPlaylistId == "RDPN"
-
     /**
      * FletchTunes listened marker: episode id to merged 0-100 progress, from YouTube's
      * playbackProgress and the locally saved position (live, so playing one updates the list).
@@ -223,6 +220,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                     thumbnail = song.song.thumbnailUrl ?: "",
                     explicit = song.song.explicit,
                     endpoint = null,
+                    isEpisode = true,
                 )
             }
             timber.log.Timber.d("[SE_LOCAL] Converted to ${songItems.size} SongItems")

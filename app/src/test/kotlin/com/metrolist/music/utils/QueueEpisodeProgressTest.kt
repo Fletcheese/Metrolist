@@ -84,8 +84,8 @@ class QueueEpisodeProgressTest {
         // Player length not known yet: the item's own length; neither known: nothing.
         assertEquals(25, EpisodeProgress.playing(item("a"), 900_000L, 0L)?.percent)
         assertNull(EpisodeProgress.playing(item("a", duration = -1), 900_000L, 0L))
-        // Last minute reads as played.
-        assertEquals(100, EpisodeProgress.playing(item("a"), 3_550_000L, 3_600_000L)?.percent)
+        // Not played until it ends.
+        assertEquals(98, EpisodeProgress.playing(item("a"), 3_550_000L, 3_600_000L)?.percent)
     }
 
     @Test
@@ -95,8 +95,9 @@ class QueueEpisodeProgressTest {
         assertEquals(0.01f, EpisodeProgress.fraction(1), 0.0001f)
         assertEquals(0.5f, EpisodeProgress.fraction(50), 0f)
         assertEquals(0.94f, EpisodeProgress.fraction(94), 0.0001f)
-        // Played (95% and over) is wholly marked.
-        assertEquals(1f, EpisodeProgress.fraction(95), 0f)
+        // Only a played episode is wholly marked.
+        assertEquals(0.95f, EpisodeProgress.fraction(95), 0.0001f)
+        assertEquals(0.99f, EpisodeProgress.fraction(99), 0.0001f)
         assertEquals(1f, EpisodeProgress.fraction(100), 0f)
     }
 }

@@ -54,6 +54,7 @@ import com.metrolist.music.utils.EpisodeResumeHints
 import com.metrolist.music.utils.PodcastRefreshTrigger
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.NetworkConnectivityObserver
+import androidx.datastore.preferences.core.edit
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -470,7 +471,7 @@ constructor(
 class LibraryPodcastsViewModel
 @Inject
 constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
     private val database: MusicDatabase,
     private val syncUtils: SyncUtils,
 ) : ViewModel() {
@@ -494,10 +495,25 @@ constructor(
         combine(
             database.episodesInProgress(ContinueListening.LOCAL_CANDIDATES),
             _newEpisodes,
-        ) { local, feed ->
+            com.metrolist.music.utils.EpisodeMarks.version,
+            EpisodeResumeHints.version,
+        ) { local, feed, _, _ ->
             ContinueListening.pick(local, feed, EpisodeResumeHints::youtubePercent)
         }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** FletchTunes: the lists' "Hide played", for the Downloaded tab. */
+    val hidePlayedEpisodes =
+        context.dataStore.data
+            .map { it[com.metrolist.music.constants.HidePlayedEpisodesKey] ?: true }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    fun setHidePlayedEpisodes(hide: Boolean) {
+        viewModelScope.launch {
+            context.dataStore.edit { it[com.metrolist.music.constants.HidePlayedEpisodesKey] = hide }
+        }
+    }
 
     // Podcast host channels fetched from YT Music library/podcast_channels
     private val _apiPodcastChannels = MutableStateFlow<List<ArtistItem>>(emptyList())

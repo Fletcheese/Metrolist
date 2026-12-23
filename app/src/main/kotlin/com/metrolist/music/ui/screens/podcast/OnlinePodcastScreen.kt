@@ -131,9 +131,10 @@ fun OnlinePodcastScreen(
     }
     val hiddenPlayedCount = episodes.size - visibleEpisodes.size
 
-    val filteredEpisodes = remember(visibleEpisodes, query) {
+    val filteredEpisodes = remember(episodes, visibleEpisodes, query) {
         if (query.text.isEmpty()) visibleEpisodes
-        else visibleEpisodes.filter { episode ->
+        // Searching the list finds played episodes too.
+        else episodes.filter { episode ->
             episode.title.contains(query.text, ignoreCase = true) ||
                 episode.author?.name?.contains(query.text, ignoreCase = true) == true
         }

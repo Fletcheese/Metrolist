@@ -12,8 +12,8 @@ import com.metrolist.music.db.entities.EpisodeInProgress
 /**
  * FletchTunes: the "Continue listening" strip on Library > Podcasts, the episodes started but not
  * finished. Progress is the same merge as the listened marker ([EpisodeProgress]): the furthest of
- * FletchTunes' saved position and YouTube's playbackProgress, "played" at 95% or within a minute of
- * the end.
+ * FletchTunes' saved position and YouTube's playbackProgress. Only a played episode drops out, not
+ * one that is nearly done.
  */
 object ContinueListening {
     const val LIMIT = 3
@@ -41,6 +41,7 @@ object ContinueListening {
         local: List<EpisodeInProgress>,
         youtube: List<SongItem>,
         youtubeHint: (String) -> Int? = { null },
+        mark: (String) -> EpisodeMarks.State? = EpisodeMarks::state,
         limit: Int = LIMIT,
     ): List<Entry> {
         val youtubeById = youtube.associateBy { it.id }
@@ -55,6 +56,7 @@ object ContinueListening {
                             youtubePercent = feedItem?.playbackProgressPercent ?: youtubeHint(row.id),
                             localPositionMs = row.playbackPosition,
                             durationSeconds = row.duration.takeIf { it > 0 } ?: feedItem?.duration,
+                            mark = mark(row.id),
                         ) ?: 0
                     if (EpisodeProgress.isPlayed(percent)) null else row to Entry(row.toSongItem(feedItem), percent)
                 }.partition { (row, _) -> row.lastPlayed != null }
@@ -63,7 +65,9 @@ object ContinueListening {
             youtube
                 .filter { it.id !in localIds }
                 .mapNotNull { item ->
-                    val percent = item.playbackProgressPercent ?: return@mapNotNull null
+                    val percent =
+                        EpisodeProgress.percent(item.playbackProgressPercent, null, item.duration, mark(item.id))
+                            ?: return@mapNotNull null
                     if (percent <= 0 || EpisodeProgress.isPlayed(percent)) null else Entry(item, percent)
                 }
 

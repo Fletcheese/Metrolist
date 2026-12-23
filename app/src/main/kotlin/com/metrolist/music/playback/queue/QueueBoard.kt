@@ -35,8 +35,10 @@ import com.metrolist.music.db.entities.QueueSyncEntity
 import com.metrolist.music.di.ApplicationScope
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.utils.EpisodeMarks
 import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.utils.EpisodeResumeHints
+import com.metrolist.music.utils.JsonFile
 import com.metrolist.music.playback.queue.sync.PlaybackState
 import com.metrolist.music.playback.queue.sync.QueueContent
 import com.metrolist.music.playback.queue.sync.RemoteQueue
@@ -108,6 +110,16 @@ class QueueBoard @Inject constructor(
 
     /** True if [id] is the queue in the player right now, so changing it means reloading the player. */
     fun isLoadedInPlayer(id: String) = playerAttached && _activeQueueId.value == id
+
+    /** Row 252: the song in the player, playing or paused. As an episode it is never taken out of a queue. */
+    @Volatile var loadedSongId: String? = null
+
+    private val sweepGate = PlayedSweepGate(File(context.filesDir, "played_sweep_from"))
+
+    private val _loadedDrops = MutableSharedFlow<Map<String, String>>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Played episodes (id to why) to take out of the queue in the player; MusicService does it. */
+    val loadedDrops: SharedFlow<Map<String, String>> = _loadedDrops.asSharedFlow()
 
     enum class SyncNudge { CONTENT, FLUSH }
 
@@ -216,6 +228,10 @@ class QueueBoard @Inject constructor(
                 if (awaitingReload(id)) return@withLock
                 ensureSongsExist(items)
                 val baseline = originalOrderBaseline(id)
+                val old = queueDao.getQueueOnce(id)
+                val oldIds = queueDao.getSongMapsOnce(id).map { it.songId }
+                val oldOrder = if (old?.shuffled == true) readShuffleOrder(id) else null
+                val oldHash = currentHash(id)
                 queueDao.replaceSongMaps(id, items.toSongMaps(id))
                 if (shuffled != null) {
                     queueDao.updateShuffled(id, shuffled)
@@ -243,6 +259,7 @@ class QueueBoard @Inject constructor(
                     queueDao.touch(id, System.currentTimeMillis())
                 }
                 maintainOriginalOrder(id, baseline)
+                if (old != null && oldHash != null) notePlayedDrops(id, old.shuffled, oldIds, oldOrder, oldHash, items.map { it.id })
                 if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
                 if (played) markPlaybackChanged(id)
             }
@@ -390,6 +407,7 @@ class QueueBoard @Inject constructor(
             shuffleOrderFile(id).delete()
             originalOrderFile(id).delete()
             seenPlaylistFile(id).delete()
+            playedDropsPath(id).delete()
             pins.set(id, false)
             handArchived.set(id, false)
             queueDao.deleteQueue(id)
@@ -649,54 +667,291 @@ class QueueBoard @Inject constructor(
             }
         }
 
+    // ---- Played episodes (row 252, see PlayedEpisodes.kt) ------------------------------------
+
     /**
-     * Takes finished episodes out of the Podcasts queue while it is not in the player (finished in
-     * another queue, on another device, or in YouTube). The player's copy is pruned as it plays.
+     * Of [songIds], the podcast episodes that count as played ([EpisodeProgress]), with why.
+     * [allEpisodes]: the caller knows they are episodes; otherwise the database says which are.
      */
-    suspend fun prunePodcastQueue() = withContext(Dispatchers.IO) {
+    private suspend fun playedEpisodes(songIds: Collection<String>, allEpisodes: Boolean = false): Map<String, String> {
+        val ids = songIds.distinct()
+        val episodes = if (allEpisodes) ids else ids.chunked(QUERY_IDS).flatMap { databaseDao.episodeIds(it) }
+        if (episodes.isEmpty()) return emptyMap()
+        val rows = episodes.chunked(QUERY_IDS).flatMap { databaseDao.episodePositions(it).first() }.associateBy { it.id }
+        val played = LinkedHashMap<String, String>()
+        for (id in episodes) {
+            val row = rows[id]
+            val youtube = EpisodeResumeHints.youtubePercent(id)
+            val mark = EpisodeMarks.state(id)
+            if (!EpisodeProgress.isPlayed(EpisodeProgress.percent(youtube, row?.playbackPosition, row?.duration, mark))) continue
+            played[id] = when {
+                mark == EpisodeMarks.State.FINISHED -> "finished or marked watched in FletchTunes"
+                EpisodeProgress.isPlayed(youtube) -> "YouTube shows it as played"
+                else -> "played to its end in FletchTunes"
+            }
+        }
+        return played
+    }
+
+    /** Every played episode in a queue that is not archived: what [sweepPlayed] takes out. Changes nothing. */
+    suspend fun playedInQueues(): List<PlayedInQueue> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val id = PodcastQueue.ID
-            if (isLoadedInPlayer(id) || awaitingReload(id)) return@withLock
-            val queue = queueDao.getQueueOnce(id) ?: return@withLock
-            val songIds = queueDao.getSongMapsOnce(id).map { it.songId }
-            val pruned = PodcastQueue.prune(songIds, queue.currentIndex, finishedEpisodes(songIds))
-            if (pruned.songIds == songIds) return@withLock
-            writePodcastSongs(queue, pruned)
+            queueDao.allQueuesOnce().filter { !it.archived }.flatMap { queue ->
+                playedEpisodes(queueDao.getSongMapsOnce(queue.id).map { it.songId }).map { (id, reason) ->
+                    PlayedInQueue(queue.id, queue.title, id, databaseDao.song(id).first()?.song?.title ?: id, reason, id == loadedSongId)
+                }
+            }
+        }
+    }
+
+    /** When the first clear-out may start (see [PlayedSweepGate]). */
+    fun sweepOpensAt(): Long = sweepGate.opensAt()
+
+    fun releaseSweep() = sweepGate.release()
+
+    /**
+     * Takes every played episode out of every queue that is not archived, but never the one in the
+     * player. The queue in the player is left to MusicService ([loadedDrops]). Until [sweepGate]
+     * opens it only logs what it would do.
+     */
+    suspend fun sweepPlayed(trigger: String) = withContext(Dispatchers.IO) {
+        if (!sweepGate.isOpen()) {
+            playedInQueues().forEach {
+                Timber.tag(PLAYED_TAG).i("Would remove ${it.episodeId} \"${it.episodeTitle}\" from queue \"${it.queueTitle}\": ${it.reason}${if (it.loaded) " (loaded now, so when playback moves on)" else ""}")
+            }
+            return@withContext
+        }
+        mutex.withLock {
+            for (queue in queueDao.allQueuesOnce()) {
+                if (queue.archived || awaitingReload(queue.id)) continue
+                val played = playedEpisodes(queueDao.getSongMapsOnce(queue.id).map { it.songId }) - setOfNotNull(loadedSongId)
+                if (played.isEmpty()) continue
+                if (isLoadedInPlayer(queue.id)) _loadedDrops.tryEmit(played) else dropLocked(queue, played, trigger)
+            }
         }
     }
 
     /**
-     * The player emptied the Podcasts queue by taking out its last, finished episode; the player's
-     * own save skips an empty queue, so the queue is emptied here.
+     * Takes [drop] (episode id to why) out of every queue that is not archived, at once: the
+     * episode just finished or was marked watched. The queue in the player is MusicService's.
      */
-    suspend fun removeFromPodcastQueue(episodeId: String) = withContext(Dispatchers.IO) {
+    suspend fun dropEpisodes(drop: Map<String, String>, trigger: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val id = PodcastQueue.ID
-            val queue = queueDao.getQueueOnce(id) ?: return@withLock
-            val songIds = queueDao.getSongMapsOnce(id).map { it.songId }
-            if (episodeId !in songIds) return@withLock
-            writePodcastSongs(queue, PodcastQueue.prune(songIds, queue.currentIndex, setOf(episodeId)))
+            for (queue in queueDao.allQueuesOnce()) {
+                if (queue.archived || isLoadedInPlayer(queue.id) || awaitingReload(queue.id)) continue
+                dropLocked(queue, drop, trigger)
+            }
         }
     }
 
-    private suspend fun writePodcastSongs(queue: QueueEntity, placement: PodcastQueue.Placement) {
+    /**
+     * The player emptied queue [id] by taking out its last, played episode. The player's own save
+     * skips an empty queue, so it is emptied here.
+     */
+    suspend fun emptyAfterDrop(id: String, drop: Map<String, String>, trigger: String) = withContext(Dispatchers.IO) {
+        mutex.withLock { queueDao.getQueueOnce(id)?.let { dropLocked(it, drop, trigger) } }
+    }
+
+    /**
+     * Takes [drop] out of the saved [queue]. Not a play: the queue keeps its last-played time, and
+     * its playback state goes out only a millisecond newer, so another device takes the new index
+     * with the new songs but is not pulled back to this one's position. Call inside the mutex.
+     */
+    private suspend fun dropLocked(queue: QueueEntity, drop: Map<String, String>, trigger: String): Boolean {
+        val id = queue.id
+        val songIds = queueDao.getSongMapsOnce(id).map { it.songId }
+        val order = if (queue.shuffled) readShuffleOrder(id) else null
+        val reduced = withoutEpisodes(songIds, order, queue.currentIndex, drop.keys) ?: return false
+        val hash = currentHash(id)
+        writeSongs(
+            queue.copy(
+                currentIndex = reduced.index,
+                currentSongId = reduced.songIds.getOrNull(reduced.index),
+                positionMs = if (reduced.currentStayed) queue.positionMs else 0L,
+            ),
+            reduced.songIds,
+            reduced.shuffleOrder,
+        )
+        val gone = songIds.filter { it in drop }.distinct()
+        if (hash != null) recordPlayedDrops(id, gone, hash)
+        if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
+        markIndexMoved(id)
+        gone.forEach { Timber.tag(PLAYED_TAG).i("Removed $it from queue \"${queue.title}\" ($id): ${drop[it]} [$trigger]") }
+        return true
+    }
+
+    /** Saves [queue] with [songIds] in play order. Call inside the mutex. */
+    private suspend fun writeSongs(queue: QueueEntity, songIds: List<String>, order: List<Int>?, original: List<String>? = null) {
         val id = queue.id
         val baseline = originalOrderBaseline(id)
-        val currentSongId = placement.songIds.getOrNull(placement.index)
-        queueDao.upsertQueue(
-            queue.copy(
-                shuffled = false,
-                currentIndex = placement.index,
-                currentSongId = currentSongId,
-                positionMs = if (currentSongId == queue.currentSongId) queue.positionMs else 0L,
-                songCount = placement.songIds.size,
-            ),
-        )
-        shuffleOrderFile(id).delete()
-        queueDao.replaceSongMaps(id, placement.songIds.mapIndexed { index, songId -> QueueSongMapEntity(id, songId, index) })
-        maintainOriginalOrder(id, baseline)
-        if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
-        markPlaybackChanged(id)
+        queueDao.upsertQueue(queue.copy(songCount = songIds.size))
+        queueDao.replaceSongMaps(id, songIds.mapIndexed { index, songId -> QueueSongMapEntity(id, songId, index) })
+        if (queue.shuffled && order != null) writeShuffleOrder(id, order) else shuffleOrderFile(id).delete()
+        maintainOriginalOrder(id, baseline, preferred = original)
+    }
+
+    private suspend fun markIndexMoved(id: String) {
+        val state = queueDao.getSyncState(id) ?: QueueSyncEntity(queueId = id)
+        queueDao.upsertSyncState(state.copy(playbackAt = maxOf(state.playbackAt, state.playbackSyncedAt) + 1))
+    }
+
+    private fun playedDropsPath(id: String) = File(File(context.filesDir, "queue_played_drops"), id)
+
+    private fun playedDropsFile(id: String) = JsonFile(playedDropsPath(id), PlayedDrops.serializer())
+
+    /** Notes that queue [id], whose content hashed [before], just had [ids] taken out. */
+    private suspend fun recordPlayedDrops(id: String, ids: Collection<String>, before: String) {
+        val after = currentHash(id) ?: return
+        val file = playedDropsFile(id)
+        file.write(PlayedDrops.after(file.read(), ids, before, after))
+    }
+
+    /** The same for an edit the player saved, if all it did was take played episodes out. */
+    private suspend fun notePlayedDrops(
+        id: String,
+        wasShuffled: Boolean,
+        before: List<String>,
+        beforeOrder: List<Int>?,
+        beforeHash: String,
+        after: List<String>,
+    ) {
+        val gone = removedPositions(before, after)?.mapTo(LinkedHashSet()) { before[it] } ?: return
+        if (playedEpisodes(gone).size != gone.size) return
+        val reduced = withoutEpisodes(before, beforeOrder, 0, gone) ?: return
+        val shuffled = queueDao.getQueueOnce(id)?.shuffled == true
+        if (reduced.songIds != after || shuffled != wasShuffled) return
+        if (shuffled && reduced.shuffleOrder != readShuffleOrder(id)) return
+        recordPlayedDrops(id, gone, beforeHash)
+    }
+
+    /**
+     * Episodes just started or queued on purpose: any that count as played are kept until they
+     * finish again, from the top. Returns those.
+     */
+    suspend fun keepPlayed(episodeIds: Collection<String>): Set<String> = withContext(Dispatchers.IO) {
+        val played = playedEpisodes(episodeIds, allEpisodes = true).keys
+        played.forEach {
+            EpisodeMarks.set(it, EpisodeMarks.State.KEPT)
+            databaseDao.updatePlaybackPosition(it, null)
+            Timber.tag(PLAYED_TAG).i("Keeping $it: started or queued again after it was played")
+        }
+        played
+    }
+
+    /** "Mark watched": where [episodeId] is in each queue that is not archived, for Undo. */
+    suspend fun placesOf(episodeId: String): List<QueuePlace> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            queueDao.allQueuesOnce().filter { !it.archived }.mapNotNull { queue ->
+                val songIds = queueDao.getSongMapsOnce(queue.id).map { it.songId }
+                if (episodeId !in songIds) return@mapNotNull null
+                QueuePlace(
+                    queueId = queue.id,
+                    songIds = songIds,
+                    shuffled = queue.shuffled,
+                    shuffleOrder = if (queue.shuffled) readShuffleOrder(queue.id) else null,
+                    originalOrder = readOriginalOrder(queue.id),
+                    currentIndex = queue.currentIndex,
+                    currentSongId = queue.currentSongId,
+                    positionMs = queue.positionMs,
+                )
+            }
+        }
+    }
+
+    /** Undo of "Mark watched" for a saved queue ([withEpisodeBack]). True if the episode went back. */
+    suspend fun putBack(place: QueuePlace, episodeId: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val id = place.queueId
+            val queue = queueDao.getQueueOnce(id) ?: return@withLock false
+            val songIds = queueDao.getSongMapsOnce(id).map { it.songId }
+            val order = if (queue.shuffled) readShuffleOrder(id) else null
+            val restored = withEpisodeBack(songIds, queue.shuffled, order, queue.currentIndex, place, episodeId) ?: return@withLock false
+            val current = restored.songIds[restored.index]
+            writeSongs(
+                queue.copy(
+                    currentIndex = restored.index,
+                    currentSongId = current,
+                    positionMs = if (current == place.currentSongId && current == episodeId) place.positionMs else queue.positionMs,
+                ),
+                restored.songIds,
+                restored.shuffleOrder,
+                original = place.originalOrder.takeIf { restored.exact },
+            )
+            if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
+            markIndexMoved(id)
+            Timber.tag(PLAYED_TAG).i("Put $episodeId back in queue \"${queue.title}\" ($id)")
+            true
+        }
+    }
+
+    /** The same for the queue in the player, which saved the song itself: its place in the original order. */
+    suspend fun putBackOriginalOrder(place: QueuePlace) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val original = place.originalOrder ?: return@withLock
+            val now = queueDao.getSongMapsOnce(place.queueId).map { it.songId }
+            if (now.sorted() != original.sorted() || readOriginalOrder(place.queueId) == original) return@withLock
+            writeOriginalOrder(place.queueId, original)
+            if (markContentChanged(place.queueId)) nudgeSync(SyncNudge.CONTENT)
+        }
+    }
+
+    /** The shows of the episodes in queues that are not archived; null if there are no episodes. */
+    suspend fun queuedEpisodeShows(): List<String>? = withContext(Dispatchers.IO) {
+        val songIds = queueDao.allQueuesOnce().filter { !it.archived }.flatMap { queue -> queueDao.getSongMapsOnce(queue.id).map { it.songId } }
+        val episodes = songIds.distinct().chunked(QUERY_IDS).flatMap { databaseDao.episodeIds(it) }
+        if (episodes.isEmpty()) return@withContext null
+        episodes.mapNotNull { databaseDao.song(it).first()?.song?.albumId?.takeIf { show -> show.startsWith("MPSP") } }.distinct()
+    }
+
+    enum class DropsOutcome { NOT_DROPS, LATER, TAKEN }
+
+    /**
+     * A sync conflict where the server's copy is what this device last had, less some played
+     * episodes: the same ones come out here, and this device's own edits stand on top of the
+     * server's revision, to be pushed. Not one this device is playing or has kept. [LATER] while
+     * the queue in the player still has them ([loadedDrops] takes them out).
+     */
+    suspend fun takePlayedDrops(remote: RemoteQueue): DropsOutcome = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val id = remote.id
+            val content = remote.content?.takeUnless { remote.deleted } ?: return@withLock DropsOutcome.NOT_DROPS
+            val drops = content.playedDrops ?: return@withLock DropsOutcome.NOT_DROPS
+            val state = queueDao.getSyncState(id) ?: return@withLock DropsOutcome.NOT_DROPS
+            val hash = content.hash()
+            if (state.deleted || drops.result != hash || state.syncedHash !in drops.from) return@withLock DropsOutcome.NOT_DROPS
+            val queue = queueDao.getQueueOnce(id) ?: return@withLock DropsOutcome.NOT_DROPS
+            val songIds = queueDao.getSongMapsOnce(id).mapTo(HashSet()) { it.songId }
+            val drop = droppable(drops.ids).filterKeys { it in songIds }
+            if (drop.isNotEmpty()) {
+                if (isLoadedInPlayer(id)) {
+                    _loadedDrops.tryEmit(drop)
+                    return@withLock DropsOutcome.LATER
+                }
+                dropLocked(queue, drop, "sync")
+            }
+            queueDao.upsertSyncState(
+                (queueDao.getSyncState(id) ?: state).copy(baseRev = remote.rev, syncedHash = hash, localHash = currentHash(id)),
+            )
+            DropsOutcome.TAKEN
+        }
+    }
+
+    private fun droppable(ids: Collection<String>): Map<String, String> =
+        ids.filter { it != loadedSongId && EpisodeMarks.state(it) != EpisodeMarks.State.KEPT }
+            .associateWith { "played, says another device" }
+
+    /**
+     * If all that changed here in queue [id] since the last sync is played episodes taken out: those
+     * episodes, and this device's content hash. The server's copy can then be taken and they come
+     * out of it too ([applyRemote]'s dropAgain).
+     */
+    suspend fun onlyPlayedDrops(id: String): Pair<Set<String>, String>? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val drops = playedDropsFile(id).read() ?: return@withLock null
+            val state = queueDao.getSyncState(id)?.takeUnless { it.deleted } ?: return@withLock null
+            if (state.syncedHash !in drops.from || currentHash(id) != drops.result) return@withLock null
+            drops.ids.toSet() to drops.result
+        }
     }
 
     /**
@@ -779,19 +1034,7 @@ class QueueBoard @Inject constructor(
         return applied
     }
 
-    /**
-     * Of [songIds], the episodes the listened marker calls played: the saved position merged with
-     * YouTube's progress seen this session (EpisodeProgress, the 11-08 rule).
-     */
-    private suspend fun finishedEpisodes(songIds: List<String>): Set<String> {
-        if (songIds.isEmpty()) return emptySet()
-        val rows = databaseDao.episodePositions(songIds).first().associateBy { it.id }
-        return songIds.filterTo(HashSet()) { songId ->
-            val row = rows[songId]
-            val percent = EpisodeProgress.percent(EpisodeResumeHints.youtubePercent(songId), row?.playbackPosition, row?.duration)
-            EpisodeProgress.isPlayed(percent)
-        }
-    }
+    private suspend fun finishedEpisodes(songIds: List<String>): Set<String> = playedEpisodes(songIds).keys
 
     /** Most recently played, still-active queue + its songs. Used to restore on cold start. */
     suspend fun mostRecentQueue(): Pair<QueueEntity, List<MediaMetadata>>? = withContext(Dispatchers.IO) {
@@ -811,7 +1054,7 @@ class QueueBoard @Inject constructor(
             val stale = queueDao.staleQueueIds(System.currentTimeMillis() - QueueEntity.ARCHIVE_AFTER_MS)
             autoArchivable(stale, pins.get()).forEach { queueDao.archiveQueue(it) }
         }
-        prunePodcastQueue()
+        sweepPlayed("periodic check")
     }
 
     private fun ensureSongsExist(items: List<MediaMetadata>) {
@@ -874,6 +1117,9 @@ class QueueBoard @Inject constructor(
             val maps = queueDao.getSongMapsOnce(id)
             val songs = maps.mapNotNull { map -> databaseDao.song(map.songId).first()?.toMediaMetadata()?.toSyncSong() }
             if (songs.size != maps.size) return@withLock null
+            val drops = playedDropsFile(id).read()
+            val hash = currentHash(id)
+            val episodes = songs.filter { it.isEpisode }.map { it.id } + drops?.ids.orEmpty()
             val content = QueueContent(
                 title = queue.title,
                 sourceKey = queue.sourceKey,
@@ -886,6 +1132,8 @@ class QueueBoard @Inject constructor(
                 // Always sent, so the other device can tell "not pinned" from an older client's silence.
                 pinned = id in pins,
                 archived = id in handArchived,
+                episodeMarks = episodes.distinct().mapNotNull { episode -> EpisodeMarks.get(episode)?.let { episode to it } }.toMap(),
+                playedDrops = drops?.takeIf { it.result == hash },
             )
             Triple(content, content.hash(), queue.toPlaybackState())
         }
@@ -942,6 +1190,8 @@ class QueueBoard @Inject constructor(
         livePlayingIndex: Int? = null,
         // Row 260: the local content this may replace, when it is not the last synced one.
         replacing: String? = null,
+        // Row 252: played episodes this device had taken out, to take out of the server's copy too.
+        dropAgain: Set<String> = emptySet(),
     ): Boolean = withContext(Dispatchers.IO) {
         val applied = mutex.withLock {
             val id = remote.id
@@ -952,6 +1202,7 @@ class QueueBoard @Inject constructor(
                 shuffleOrderFile(id).delete()
                 originalOrderFile(id).delete()
                 seenPlaylistFile(id).delete()
+                playedDropsPath(id).delete()
                 pins.set(id, false)
                 handArchived.set(id, false)
                 queueDao.deleteQueue(id)
@@ -977,6 +1228,10 @@ class QueueBoard @Inject constructor(
                 remote.playback
             } else if (livePlayingIndex != null && existing != null) {
                 PlaybackState(livePlayingIndex, existing.currentSongId, existing.positionMs, existing.lastPlayedAt)
+            } else if (existing != null) {
+                // Row 252: songs may have gone from before the current one, or it may have gone itself.
+                val oldIds = queueDao.getSongMapsOnce(id).map { it.songId }
+                followCurrent(existing, oldIds, songs.map { it.id })
             } else {
                 null
             }
@@ -1021,10 +1276,24 @@ class QueueBoard @Inject constructor(
                     deleted = false,
                 ),
             )
+            if (dropAgain.isNotEmpty()) queueDao.getQueueOnce(id)?.let { dropLocked(it, droppable(dropAgain), "sync") }
             true
         }
         if (applied) afterRemoteChange(remote.id)
         applied
+    }
+
+    /** This device's place in a queue whose songs change from [before] to [after]. */
+    private fun followCurrent(queue: QueueEntity, before: List<String>, after: List<String>): PlaybackState {
+        val current = queue.currentSongId
+        if (after.getOrNull(queue.currentIndex) == current) {
+            return PlaybackState(queue.currentIndex, current, queue.positionMs, queue.lastPlayedAt)
+        }
+        val at = after.indexOf(current)
+        if (at >= 0) return PlaybackState(at, current, queue.positionMs, queue.lastPlayedAt)
+        val stayed = after.toSet()
+        val next = before.take(queue.currentIndex).count { it in stayed }.coerceIn(0, maxOf(after.size - 1, 0))
+        return PlaybackState(next, after.getOrNull(next), 0L, queue.lastPlayedAt)
     }
 
     /** Takes the server's newer playback state for [remote]'s queue (never a conflict). */
@@ -1079,6 +1348,8 @@ class QueueBoard @Inject constructor(
         lastPlayedAt > System.currentTimeMillis() - QueueEntity.ARCHIVE_AFTER_MS
 
     private fun afterRemoteChange(id: String) {
+        // Row 252: an older build may have sent a played episode back.
+        scope.launch { runCatching { sweepPlayed("sync") }.onFailure { Timber.tag(PLAYED_TAG).e(it, "Sweep after a sync failed") } }
         if (!isLoadedInPlayer(id)) return
         reloadPending[id] = System.currentTimeMillis() + RELOAD_GRACE_MS
         _reloadRequests.tryEmit(id)
@@ -1087,5 +1358,11 @@ class QueueBoard @Inject constructor(
     private companion object {
         /** How long a stale player copy is kept from saving over a synced queue, at most. */
         const val RELOAD_GRACE_MS = 5_000L
+
+        /** SQLite on older Android takes at most 999 values in one query. */
+        const val QUERY_IDS = 900
+
+        /** Every removal of a played episode (episode, queue, reason) is logged under this tag. */
+        const val PLAYED_TAG = "PlayedEpisodes"
     }
 }

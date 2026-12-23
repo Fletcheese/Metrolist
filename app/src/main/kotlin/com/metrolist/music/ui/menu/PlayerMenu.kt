@@ -519,9 +519,11 @@ fun PlayerMenu(
         item { Spacer(modifier = Modifier.height(12.dp)) }
 
         item {
+            val markWatched = markWatchedMenuItem(mediaMetadata.id, mediaMetadata.isEpisode, onDismiss)
             Material3MenuGroup(
                 items =
-                    listOf(
+                    listOfNotNull(
+                        markWatched,
                         when (download?.state) {
                             Download.STATE_COMPLETED -> {
                                 Material3MenuItemData(
