@@ -75,6 +75,25 @@ class PlaylistQueuesTest {
     }
 
     @Test
+    fun `a shared link finds the queue made from the library page`() = runBlocking {
+        val online = PlaylistEntity(id = "LPonline", name = "Online", browseId = "PL1")
+        add(online, "a", "b")
+        val id = start(PlaylistLink.of(online), "a", "b")
+        assertEquals(id, links.find(PlaylistLink.shared("PL1")!!)?.id)
+        assertNull(links.find(PlaylistLink.shared("PL2")!!))
+    }
+
+    @Test
+    fun `the alarm finds its playlist's queue`() = runBlocking {
+        add(road, "a", "b", "c")
+        val id = start(roadLink, "a", "b", "c")
+        board.recordPlaybackState(id, 1, "b", 42_000L)
+        val queue = links.find(links.linkFor(road.id, road.name))!!
+        assertEquals(id, queue.id)
+        assertEquals(AlarmStart.RESUME, planAlarmStart(queue.songCount, queue.currentIndex, randomSong = false))
+    }
+
+    @Test
     fun `songs added to a playlist join the end of its queue once`() = runBlocking {
         add(road, "a", "b")
         val id = start(roadLink, "a", "b")

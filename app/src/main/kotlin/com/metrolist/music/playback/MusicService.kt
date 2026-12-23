@@ -208,12 +208,17 @@ import com.metrolist.music.playback.alarm.MusicAlarmScheduler
 import com.metrolist.music.playback.alarm.MusicAlarmStore
 import com.metrolist.music.playback.audio.SilenceDetectorAudioProcessor
 import com.metrolist.music.playback.queues.EmptyQueue
+import com.metrolist.music.playback.queue.AlarmStart
 import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queue.SingleSongs
+import com.metrolist.music.playback.queue.alarmIsSilent
+import com.metrolist.music.playback.queue.alarmSongChoices
 import com.metrolist.music.playback.queue.isPlaylistKey
+import com.metrolist.music.playback.queue.planAlarmStart
 import com.metrolist.music.playback.queue.planLinkedStart
+import com.metrolist.music.playback.queue.startAlarm
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -268,6 +273,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import timber.log.Timber
 import com.metrolist.music.playback.sponsorblock.SponsorBlockCategory
@@ -2898,8 +2904,14 @@ class MusicService :
     }
 
     fun playNext(items: List<MediaItem>) {
-        // If queue is empty or player is idle, play immediately instead
-        if (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE) {
+        val guest = isListenTogetherGuest()
+        if (player.mediaItemCount == 0 && !guest) {
+            playQueue(SingleSongs.queueForAdded(items))
+            return
+        }
+        // If queue is empty or player is idle, play immediately instead. Only for a guest: anyone
+        // else has a saved queue here, which replacing the player's songs would overwrite.
+        if (guest && (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE)) {
             player.setMediaItems(items)
             player.prepare()
             if (castConnectionHandler?.isCasting?.value != true) {
@@ -2999,6 +3011,10 @@ class MusicService :
     }
 
     fun addToQueue(items: List<MediaItem>) {
+        if (player.mediaItemCount == 0 && !isListenTogetherGuest()) {
+            playQueue(SingleSongs.queueForAdded(items), playWhenReady = false)
+            return
+        }
         // The user's songs always go ahead of Autoplay suggestions (FletchTunes).
         demotePendingAutoplay()
         if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
@@ -5529,7 +5545,14 @@ class MusicService :
         scope.launch(SilentHandler) {
             val resumed =
                 runCatching {
-                    val tapped = if (atSong) queue.getInitialStatus().let { it.items.getOrNull(it.mediaItemIndex) } else null
+                    // Not loaded for a queue that knows its song: a YouTubeQueue loads its next page the second time.
+                    val tapped =
+                        if (!atSong) {
+                            null
+                        } else {
+                            queue.preloadItem?.toMediaItem()
+                                ?: queue.getInitialStatus().let { it.items.getOrNull(it.mediaItemIndex) }
+                        }
                     (tapped != null || !atSong) && resumeLinkedPlaylist(link, queue, shuffle, tapped)
                 }.onFailure { Timber.tag(TAG).e(it, "Failed to resume the queue of ${link.key}") }.getOrDefault(false)
             if (resumed) onResumed() else playQueue(queue, shuffle = shuffle, boardSourceKey = link.key)
@@ -5540,21 +5563,21 @@ class MusicService :
      * Carries on with the queue of playlist [link] at its saved song and position. [shuffle] turns
      * shuffle on for the rest if it is off; a shuffled queue keeps its order. [tapped] starts that
      * song instead, adding it if the queue lacks it. [source] is the playlist as it is now, for the
-     * songs of a playlist this device cannot watch. False, with nothing done, if the playlist has
-     * no queue. Main thread.
+     * songs of a playlist this device cannot watch. [keepShuffle]: a tapped song leaves shuffle on.
+     * False, with nothing done, if the playlist has no queue. Main thread.
      */
     suspend fun resumeLinkedPlaylist(
         link: PlaylistLink,
         source: Queue,
         shuffle: Boolean = false,
         tapped: MediaItem? = null,
+        keepShuffle: Boolean = dataStore.get(PersistentShuffleAcrossQueuesKey, false),
     ): Boolean {
         playerInitialized.first { it }
         // A Listen Together guest plays what the host does.
         if (isListenTogetherGuest()) return false
         val sourceItems = (source as? ListQueue)?.items.orEmpty()
         val queue = playlistQueues.find(link, sourceItems.map { it.mediaId }) ?: return false
-        val keepShuffle = dataStore.get(PersistentShuffleAcrossQueuesKey, false)
         val casting = castConnectionHandler?.isCasting?.value == true
         val resumed =
             if (activeQueueBoardId == queue.id && player.mediaItemCount > 0 && !(casting && tapped != null)) {
@@ -5680,7 +5703,7 @@ class MusicService :
                 .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
         if (items.isNotEmpty()) {
             // A queue still being loaded would save over the song: wait until it is known which it is.
-            kotlinx.coroutines.withTimeoutOrNull(10.seconds) {
+            withTimeoutOrNull(10.seconds) {
                 while (settledBoardGeneration != boardQueueGeneration) delay(100)
             }
             Timber.tag(TAG).d("Playlist link: ${items.size} new song(s) for queue ${additions.queueId}")
@@ -6595,21 +6618,82 @@ class MusicService :
                         items
                     }
 
-                player.stop()
-                player.clearMediaItems()
-                playQueue(
-                    ListQueue(
-                        title = playlistName,
-                        items = alarmItems,
-                        startIndex = 0,
-                        position = 0L,
-                    ),
-                    playWhenReady = true,
-                )
+                playerInitialized.first { it }
+                // The key for the playlist's first queue. Null leaves the playlist's own queue as it
+                // is, if it has one that did not play.
+                var newQueueKey: String? = null
+                var queueId: String? = null
+                startAlarm(
+                    resumeQueue = {
+                        withTimeoutOrNull(ALARM_RESUME_TIMEOUT_MS) {
+                            val link = playlistQueues.linkFor(playlistId, playlistName)
+                            val queue = if (isListenTogetherGuest()) null else playlistQueues.find(link, items.map { it.mediaId })
+                            queueId = queue?.id
+                            if (!isListenTogetherGuest() && (queue == null || queue.songCount == 0)) newQueueKey = link.key
+                            queue != null && resumeQueueForAlarm(link, queue, items, randomSong)
+                        } == true
+                    },
+                    makesSound = { alarmMakesSound(queueId) },
+                    onFailure = { Timber.tag(TAG).e(it, "Failed to resume the alarm playlist's queue") },
+                ) {
+                    Timber.tag(TAG).d("Alarm: playing playlist $playlistId itself (queue $queueId)")
+                    player.stop()
+                    player.clearMediaItems()
+                    playQueue(
+                        ListQueue(
+                            title = playlistName,
+                            items = alarmItems,
+                            startIndex = 0,
+                            position = 0L,
+                        ),
+                        playWhenReady = true,
+                        boardSourceKey = newQueueKey,
+                    )
+                }
             } catch (t: Throwable) {
                 Timber.tag(TAG).e(t, "Failed to start alarm playback")
             }
         }
+    }
+
+    /** Starts [queue], the queue of the alarm's playlist (see AlarmStart.kt). False if there is nothing in it to play. */
+    private suspend fun resumeQueueForAlarm(
+        link: PlaylistLink,
+        queue: com.metrolist.music.db.entities.QueueEntity,
+        items: List<MediaItem>,
+        randomSong: Boolean,
+    ): Boolean {
+        val loaded = activeQueueBoardId == queue.id && player.mediaItemCount > 0
+        val order = if (loaded) playOrderIndices() else emptyList()
+        val songs = if (loaded) order.map { player.getMediaItemAt(it).mediaId } else queueBoard.songIds(queue.id)
+        val currentIndex = if (loaded) order.indexOf(player.currentMediaItemIndex) else queue.currentIndex
+        val start = planAlarmStart(songs.size, currentIndex, randomSong)
+        Timber.tag(TAG).d("Alarm: queue ${queue.id} at $currentIndex of ${songs.size}, $start")
+        return when (start) {
+            AlarmStart.PLAYLIST -> false
+            AlarmStart.RESUME -> resumeLinkedPlaylist(link, ListQueue(items = items))
+            AlarmStart.FROM_TOP -> {
+                if (queue.archived) queueBoard.unarchive(queue.id)
+                playQueueFromStart(queue.id)
+                true
+            }
+            AlarmStart.RANDOM_SONG -> {
+                val songId = alarmSongChoices(items.map { it.mediaId }, songs).random()
+                resumeLinkedPlaylist(link, ListQueue(items = items), tapped = items.first { it.mediaId == songId }, keepShuffle = true)
+            }
+        }
+    }
+
+    /** Waits for queue [queueId], just started by the alarm, to be heard. False if it stays silent. */
+    private suspend fun alarmMakesSound(queueId: String?): Boolean {
+        var askedToPlay = false
+        repeat(ALARM_SOUND_CHECKS) {
+            if (castConnectionHandler?.isCasting?.value == true) return true
+            if (player.isPlaying && activeQueueBoardId == queueId) return true
+            askedToPlay = askedToPlay || (player.playWhenReady && activeQueueBoardId == queueId)
+            delay(ALARM_SOUND_CHECK_MS)
+        }
+        return player.isPlaying || !alarmIsSilent(askedToPlay, player.playWhenReady, player.playerError != null)
     }
 
     private fun handleForegroundServiceStartNotAllowed(error: Throwable?) {
@@ -6986,6 +7070,9 @@ class MusicService :
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_ALARM_PLAYLIST_ID = "extra_alarm_playlist_id"
         const val EXTRA_ALARM_RANDOM_SONG = "extra_alarm_random_song"
+        private const val ALARM_RESUME_TIMEOUT_MS = 10_000L
+        private const val ALARM_SOUND_CHECK_MS = 500L
+        private const val ALARM_SOUND_CHECKS = 40
 
         const val ROOT = "root"
         const val SONG = "song"

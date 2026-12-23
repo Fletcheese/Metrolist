@@ -185,6 +185,7 @@ import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.playback.VoiceQuery
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.AccountSettingsDialog
 import com.metrolist.music.ui.component.AppNavigationBar
@@ -1818,11 +1819,13 @@ class MainActivity : FragmentActivity() {
                             .queue(listOf(videoId), playlistId)
                             .onSuccess { queue ->
                                 withContext(Dispatchers.Main) {
-                                    playerConnection?.playQueue(
-                                        YouTubeQueue(
-                                            WatchEndpoint(videoId = queue.firstOrNull()?.id, playlistId = playlistId),
-                                            queue.firstOrNull()?.toMediaMetadata(),
-                                        ),
+                                    val song = queue.firstOrNull()?.toMediaMetadata()
+                                    // A song shared from a playlist plays in that playlist's queue,
+                                    // as a tap on it there does.
+                                    playerConnection?.playPlaylist(
+                                        PlaylistLink.shared(playlistId),
+                                        YouTubeQueue(WatchEndpoint(videoId = song?.id, playlistId = playlistId), song),
+                                        atSong = song != null,
                                     )
                                 }
                             }.onFailure {
@@ -1836,7 +1839,8 @@ class MainActivity : FragmentActivity() {
                             .onSuccess { queue ->
                                 val firstItem = queue.firstOrNull()
                                 withContext(Dispatchers.Main) {
-                                    playerConnection?.playQueue(
+                                    playerConnection?.playPlaylist(
+                                        PlaylistLink.shared(playlistId),
                                         YouTubeQueue(
                                             WatchEndpoint(videoId = firstItem?.id, playlistId = playlistId),
                                             firstItem?.toMediaMetadata(),

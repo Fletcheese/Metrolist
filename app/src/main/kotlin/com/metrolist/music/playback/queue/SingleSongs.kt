@@ -5,6 +5,9 @@
 
 package com.metrolist.music.playback.queue
 
+import androidx.media3.common.MediaItem
+import com.metrolist.music.playback.queues.ListQueue
+
 /**
  * FletchTunes: the one "Single songs" queue. A song played on its own (from the library, search, an
  * artist, history, a shared link, by voice or in the car) plays here instead of making a queue of
@@ -24,6 +27,13 @@ object SingleSongs {
      * finished, and of everything before that; [waiting] songs stay after it.
      */
     fun start(songId: String, waiting: List<String>): List<String> = listOf(songId) + waiting.filter { it != songId }
+
+    /**
+     * The queue for songs added ("Play next", "Add to queue") while nothing is loaded, so that they
+     * are saved like any others: one song plays in "Single songs" (an episode in Podcasts), several
+     * get a queue of their own.
+     */
+    fun queueForAdded(items: List<MediaItem>) = ListQueue(items = items, songOnly = items.size == 1)
 
     /**
      * A sync conflict, settled without asking: the side edited last, then the songs still waiting on

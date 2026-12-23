@@ -225,4 +225,19 @@ class SingleSongsTest {
         assertEquals("mine", board.queueFlow(SingleSongs.ID).first()?.currentSongId)
         assertEquals(7L, board.syncState(SingleSongs.ID)?.baseRev)
     }
+
+    @Test
+    fun songsAddedWithNothingLoadedGetASavedQueue() = runBlocking {
+        val one = SingleSongs.queueForAdded(listOf(song("a").toMediaItem()))
+        assertTrue(one.isSingleSong)
+        assertEquals("a", one.singleSong?.id)
+
+        // Several get a new queue of their own, with every song in it.
+        val several = SingleSongs.queueForAdded(listOf(song("a").toMediaItem(), song("b").toMediaItem()))
+        assertFalse(several.isSingleSong)
+        assertNull(several.queueSourceKey)
+        val status = several.getInitialStatus()
+        assertEquals(listOf("a", "b"), status.items.map { it.mediaId })
+        assertTrue(status.suggestions.isEmpty())
+    }
 }

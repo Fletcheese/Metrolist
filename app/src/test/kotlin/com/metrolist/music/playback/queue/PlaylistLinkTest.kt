@@ -52,6 +52,14 @@ class PlaylistLinkTest {
         assertEquals("yt_playlist:RDCLAK5uy_x", PlaylistLink.online("RDCLAK5uy_x", "Curated")!!.key)
     }
 
+    @Test
+    fun aSharedLinkNamesThePlaylistsOwnQueueButNotForAnAlbumOrAMix() {
+        assertEquals(PlaylistLink.local("LPabc", "PL1", "Road").key, PlaylistLink.shared("PL1")!!.key)
+        assertNull(PlaylistLink.shared("OLAK5uy_x"))
+        assertNull(PlaylistLink.shared("RDAMVMabc"))
+        assertNull(PlaylistLink.shared(null))
+    }
+
     // --- Finding the queue ---
 
     @Test

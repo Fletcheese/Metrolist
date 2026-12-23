@@ -75,6 +75,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 
+/** Play and Shuffle at the top of the menu. A Listen Together guest, who plays what the host does, gets neither. */
+internal fun playlistPlayActions(isGuest: Boolean, play: NewAction, shuffle: NewAction): List<NewAction> =
+    if (isGuest) emptyList() else listOf(play, shuffle)
+
 @Composable
 fun PlaylistMenu(
     playlist: Playlist,
@@ -317,8 +321,9 @@ fun PlaylistMenu(
         item {
             NewActionGrid(
                 actions =
-                    listOfNotNull(
-                        if (!isGuest) {
+                    playlistPlayActions(
+                        isGuest = isGuest,
+                        play =
                             NewAction(
                                 icon = {
                                     Icon(
@@ -341,7 +346,8 @@ fun PlaylistMenu(
                                         )
                                     }
                                 },
-                            )
+                            ),
+                        shuffle =
                             NewAction(
                                 icon = {
                                     Icon(
@@ -365,10 +371,8 @@ fun PlaylistMenu(
                                         )
                                     }
                                 },
-                            )
-                        } else {
-                            null
-                        },
+                            ),
+                    ) +
                         NewAction(
                             icon = {
                                 Icon(
@@ -393,7 +397,6 @@ fun PlaylistMenu(
                                 context.startActivity(Intent.createChooser(intent, null))
                             },
                         ),
-                    ),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
                 columns = if (isGuest) 2 else 3,
             )

@@ -51,6 +51,9 @@ data class PlaylistLink(val localId: String?, val browseId: String?, val title: 
         /** Null for what is not a fixed playlist (a mix or radio, a podcast feed): those start as they always have. */
         fun online(id: String?, title: String?): PlaylistLink? = linkableBrowseId(id)?.let { PlaylistLink(null, it, title) }
 
+        /** A list in a shared link. An album's list ("OLAK5uy_") is not a playlist: it starts as it always has. */
+        fun shared(id: String?): PlaylistLink? = online(id, null)?.takeUnless { it.browseId!!.startsWith("OLAK5uy_") }
+
         /** The Liked, Downloaded and Uploaded lists, which have no playlist row. */
         fun auto(id: String, title: String?) = PlaylistLink(id, null, title)
     }
