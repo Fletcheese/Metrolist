@@ -132,6 +132,75 @@ class PlaybackRegistrationTest {
         }
     }
 
+    /** Row 252: YouTube showed podcast-feed episodes as played after half a minute was reported. */
+    @Test
+    fun aFeedEpisodeIsReportedOnlyWhenFinished() = runBlocking {
+        val publisher = "https://chrt.fm/track/ep.mp3"
+        val google = "https://rr1.googlevideo.com/videoplayback"
+        for ((length, media, reported) in listOf(Triple("0", publisher, false), Triple("600", publisher, false), Triple("0", google, false), Triple("600", google, true))) {
+            val engine = MockEngine { request ->
+                if (request.url.encodedPath.endsWith("/player")) {
+                    respond(episodeResponse(length, media), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                } else {
+                    respond("", status = io.ktor.http.HttpStatusCode.NoContent)
+                }
+            }
+            client(engine).use { client ->
+                val api = InnerTube(client).apply { cookie = "SAPISID=test-session" }
+                assertEquals("$length $media", reported, api.registerPlayback("ep", "part-way", episode = true) != null)
+                assertEquals(if (reported) 2 else 1, engine.requestHistory.size)
+
+                val finishing = checkNotNull(api.registerPlayback("ep", "end", episode = true, finishing = true))
+                assertTrue(finishing.markWatched(knownLengthSeconds = 9626))
+                val ping = engine.requestHistory.last().url.parameters
+                val expected = if (length == "600") listOf("600", "599.000", "599.000") else listOf("9626", "9625.000", "9625.000")
+                assertEquals(expected, listOf(ping["len"], ping["et"], ping["cmt"]))
+                assertEquals("0.000", ping["st"])
+            }
+        }
+    }
+
+    @Test
+    fun nothingIsSentWithoutATrueLength() = runBlocking {
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/player")) {
+                respond(episodeResponse("0", "https://rr1.googlevideo.com/videoplayback"), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respond("", status = io.ktor.http.HttpStatusCode.NoContent)
+            }
+        }
+        client(engine).use { client ->
+            val api = InnerTube(client).apply { cookie = "SAPISID=test-session" }
+            val session = checkNotNull(api.registerPlayback("live", "nonce"))
+            assertFalse(session.sendWatchtime(listOf(0.0 to 30.0), 30.0, 30.0, playing = true, final = false))
+            assertEquals(2, engine.requestHistory.size)
+        }
+    }
+
+    @Test
+    fun whoHostsAnEpisode() = runBlocking {
+        for ((length, media, hosted) in listOf(
+            Triple("0", "https://chrt.fm/track/ep.mp3", true),
+            Triple("600", "https://rr1.googlevideo.com/videoplayback", false),
+            Triple("0", "https://rr1.googlevideo.com/videoplayback", null),
+        )) {
+            val engine = MockEngine {
+                respond(episodeResponse(length, media), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+            client(engine).use { client ->
+                val api = InnerTube(client).apply { cookie = "SAPISID=test-session" }
+                assertEquals(media, hosted, api.isPublisherHosted("ep"))
+                assertEquals(1, engine.requestHistory.size)
+            }
+        }
+    }
+
+    private fun episodeResponse(length: String, media: String) =
+        """{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"ep","lengthSeconds":"$length"},""" +
+            """"streamingData":{"adaptiveFormats":[{"itag":140,"url":"$media","mimeType":"audio/mpeg","bitrate":128000}],"expiresInSeconds":"21540"},""" +
+            """"playbackTracking":{"videostatsPlaybackUrl":{"baseUrl":"https://s.youtube.com/api/stats/playback?docid=ep"},""" +
+            """"videostatsWatchtimeUrl":{"baseUrl":"https://s.youtube.com/api/stats/watchtime?docid=ep"}}}"""
+
     private fun client(engine: MockEngine) = HttpClient(engine) {
         install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
     }

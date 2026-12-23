@@ -24,6 +24,22 @@ internal interface WatchtimeSink {
     ): Boolean
 }
 
+/**
+ * The video a listen to [mediaId] is reported on: the ad-free upload if it plays from one (row 258),
+ * else itself. Read when the first report is due, not when the listen starts: the upload is only
+ * decided while the episode loads, and "El Nino" went out under its feed id because of that (row
+ * 252). Kept for a retry, which can come after the player has moved on.
+ */
+internal class ReportedVideo(
+    private val mediaId: String,
+    private val playingUpload: (String) -> String?,
+) {
+    private var id: String? = null
+
+    @Synchronized
+    fun id(): String = id ?: (playingUpload(mediaId) ?: mediaId).also { id = it }
+}
+
 internal class YouTubeHistoryReporter(
     private val player: Player,
     private val scope: CoroutineScope,

@@ -45,7 +45,7 @@ class WatchedReports(
     private val store: JsonFile<List<Report>>,
     private val account: () -> String?,
     private val now: () -> Long = System::currentTimeMillis,
-    private val send: suspend (videoId: String) -> Sent,
+    private val send: suspend (Report) -> Sent,
 ) {
     @Serializable
     data class Report(
@@ -56,6 +56,8 @@ class WatchedReports(
         val at: Long,
         val notBefore: Long,
         val failures: Int = 0,
+        /** The episode's length, if known: YouTube gives none for a podcast-feed episode. */
+        val lengthSeconds: Long? = null,
     )
 
     enum class Sent {
@@ -80,10 +82,11 @@ class WatchedReports(
         episodeId: String,
         videoIds: List<String>,
         delayMs: Long,
+        lengthSeconds: Long? = null,
     ): Boolean {
         val account = account() ?: return false
         val at = now()
-        save(reports.filter { it.videoId !in videoIds } + videoIds.map { Report(episodeId, it, account, at, at + delayMs) })
+        save(reports.filter { it.videoId !in videoIds } + videoIds.map { Report(episodeId, it, account, at, at + delayMs, lengthSeconds = lengthSeconds) })
         return true
     }
 
@@ -110,7 +113,7 @@ class WatchedReports(
             val account = account() ?: return@withLock false
             for (report in pending().filter { it.account == account && it.notBefore <= now() }) {
                 if (report !in pending()) continue // Taken back meanwhile.
-                when (send(report.videoId)) {
+                when (send(report)) {
                     Sent.DONE -> update { it - report }
                     Sent.LATER -> return@withLock false
                     Sent.FAILED ->
@@ -171,9 +174,10 @@ class WatchedReporter @Inject constructor(
         episodeId: String,
         videoIds: List<String>,
         delayMs: Long,
+        lengthSeconds: Long? = null,
     ) {
         scope.launch(Dispatchers.IO) {
-            if (reports.add(episodeId, videoIds, delayMs)) {
+            if (reports.add(episodeId, videoIds, delayMs, lengthSeconds)) {
                 kick()
             } else {
                 Timber.tag(TAG).i("Not telling YouTube $episodeId was watched: signed out, or listening history is paused")
@@ -205,14 +209,15 @@ class WatchedReporter @Inject constructor(
         return digest.joinToString("") { "%02x".format(it) }.take(16)
     }
 
-    private suspend fun send(videoId: String): WatchedReports.Sent {
+    private suspend fun send(report: WatchedReports.Report): WatchedReports.Sent {
+        val videoId = report.videoId
         val account = account() ?: return WatchedReports.Sent.LATER
         val result =
-            YouTube.registerPlayback(videoId, generateClientPlaybackNonce()) { account == account() }
+            YouTube.registerPlayback(videoId, generateClientPlaybackNonce(), finishing = true) { account == account() }
                 .mapCatching { session ->
                     when {
                         session == null -> WatchedReports.Sent.LATER
-                        session.markWatched() -> WatchedReports.Sent.DONE
+                        session.markWatched(report.lengthSeconds) -> WatchedReports.Sent.DONE
                         else -> WatchedReports.Sent.FAILED
                     }
                 }
@@ -253,5 +258,27 @@ suspend fun checkQueuedEpisodesOnYouTube(queueBoard: QueueBoard): Int =
                 answered++
             }
         }
+        checkWhoHostsPlayedEpisodes(queueBoard)
         answered
+    }
+
+/** When each episode was last asked about, so an answer that does not say is not asked for again at once. */
+private val hostAskedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+/**
+ * Asks YouTube who holds the queued episodes it shows as played, where that decides whether they
+ * leave the queues (QueueBoard.playedForRemoval). Usually none. The answers go to [EpisodeResumeHints].
+ */
+suspend fun checkWhoHostsPlayedEpisodes(queueBoard: QueueBoard) =
+    withContext(Dispatchers.IO) {
+        if (YouTube.cookie.isNullOrBlank()) return@withContext
+        val now = System.currentTimeMillis()
+        queueBoard
+            .hostUnknown()
+            .filter { now - (hostAskedAt[it] ?: 0L) > 60 * 60_000L }
+            .take(20)
+            .forEach { id ->
+                hostAskedAt[id] = now
+                YouTube.isPublisherHosted(id).getOrNull()?.let { EpisodeResumeHints.rememberHosting(id, it) }
+            }
     }

@@ -35,6 +35,32 @@ class EpisodeProgressTest {
         assertTrue(EpisodeProgress.isPlayed(p))
     }
 
+    /** YouTube showed Lex #507 as played though he was 16:27 into its 2:40:26. */
+    @Test
+    fun youtubePlayedDoesNotOutrankAPartWayPosition() {
+        assertEquals(10, EpisodeProgress.percent(100, 987_000L, 9626))
+        assertFalse(EpisodeProgress.isPlayed(EpisodeProgress.percent(100, 987_000L, 9626)))
+        // Its length not known: nothing to show, but not played either.
+        assertNull(EpisodeProgress.percent(100, 987_000L, -1))
+        assertNull(EpisodeProgress.percent(100, 987_000L, null))
+        // In its last seconds here too, or never really started here: YouTube is believed.
+        assertEquals(100, EpisodeProgress.percent(100, 9_622_000L, 9626))
+        assertEquals(100, EpisodeProgress.percent(100, 2_000L, 9626))
+        assertEquals(100, EpisodeProgress.percent(100, 0L, null))
+        // Short of played, the furthest still wins.
+        assertEquals(60, EpisodeProgress.percent(60, 987_000L, 9626))
+    }
+
+    @Test
+    fun partWayIsStartedAndNotInTheLastSeconds() {
+        assertFalse(EpisodeProgress.isPartWay(null, 3600))
+        assertFalse(EpisodeProgress.isPartWay(2_999L, 3600))
+        assertTrue(EpisodeProgress.isPartWay(3_000L, 3600))
+        assertTrue(EpisodeProgress.isPartWay(3_594_999L, 3600))
+        assertFalse(EpisodeProgress.isPartWay(3_595_000L, 3600))
+        assertTrue(EpisodeProgress.isPartWay(3_595_000L, -1))
+    }
+
     @Test
     fun partPlayedIsNeverPlayedHoweverFarAlong() {
         assertEquals(98, EpisodeProgress.percent(null, 3_550_000L, 3600))

@@ -85,6 +85,13 @@ class AdFreeSourceResolver(
     fun knownUpload(episodeId: String): String? =
         pinnedSwap(episodeId)?.videoId ?: (load(episodeId) as? Stored.Ok)?.swap?.videoId
 
+    /** Row 252: the lengths, in seconds, of the feed episodes found so far, by episode id. */
+    fun feedLengths(): Map<String, Int> =
+        prefs.all.keys
+            .mapNotNull { id ->
+                (load(id) as? Stored.Ok)?.swap?.feedDurationMs?.takeIf { it > 0 }?.let { id to (it / 1000).toInt() }
+            }.toMap()
+
     fun isDecided(episodeId: String): Boolean = pinned.containsKey(episodeId)
 
     /**

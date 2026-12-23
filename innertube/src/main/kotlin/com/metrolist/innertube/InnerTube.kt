@@ -212,9 +212,20 @@ class InnerTube(
         poToken: String? = null,
     ) = innerTubeX.player(client, videoId, playlistId, signatureTimestamp, poToken)
 
+    /**
+     * Registers a listen and returns the session its watch time is reported on, or null when nothing
+     * was sent.
+     *
+     * FletchTunes (row 252): about 30 s of a podcast-feed episode, reported here and on the session,
+     * made YouTube show the whole episode as played (12-23). So one that YouTube serves from the
+     * publisher, or an [episode] it gives no true length for, is not reported at all until it is
+     * [finishing].
+     */
     suspend fun registerPlayback(
         videoId: String,
         cpn: String,
+        episode: Boolean = false,
+        finishing: Boolean = false,
         isHistoryEnabled: () -> Boolean = { true },
     ): WatchtimeSession? {
         val transport = innerTubeX
@@ -234,6 +245,20 @@ class InnerTube(
             "No playback tracking URL for $videoId (playability=${response.playabilityStatus.status})"
         }
         require(Url(trackingUrl).encodedPath == "/api/stats/playback") { "Invalid playback tracking URL" }
+        val watchtimeUrl =
+            response.playbackTracking?.videostatsWatchtimeUrl?.baseUrl
+                ?.takeIf { runCatching { Url(it).encodedPath == "/api/stats/watchtime" }.getOrDefault(false) }
+        val givenLength = response.videoDetails?.lengthSeconds?.toLongOrNull()
+        val urlLength = watchtimeUrl?.let { Url(it).parameters["len"] }
+        val length = EpisodeReports.trueLength(givenLength, urlLength)
+        val fromPublisher = response.publisherFormat() != null
+        Timber.tag(STATS_TAG).i(
+            "tracking $videoId: length=$givenLength len in the URL=$urlLength publisher=$fromPublisher episode=$episode finishing=$finishing",
+        )
+        if (!finishing && !EpisodeReports.mayReportPartWay(fromPublisher, episode, length)) {
+            Timber.tag(STATS_TAG).i("not reporting $videoId part-way: YouTube would show it as played")
+            return null
+        }
         if (transport !== innerTubeX || transport.sessionSnapshot() != session || !isHistoryEnabled()) return null
         val status = transport.registerPlaybackWithSession(
             client = YouTubeClient.WEB_REMIX,
@@ -243,15 +268,12 @@ class InnerTube(
             requestSession = session,
         ).requireSuccess("registerPlayback").status.value
         Timber.tag(STATS_TAG).i("playback ping $videoId HTTP $status")
-        val watchtimeUrl =
-            response.playbackTracking?.videostatsWatchtimeUrl?.baseUrl
-                ?.takeIf { runCatching { Url(it).encodedPath == "/api/stats/watchtime" }.getOrDefault(false) }
         if (watchtimeUrl == null) Timber.tag(STATS_TAG).w("no watchtime URL for $videoId")
         return WatchtimeSession(
             videoId = videoId,
             cpn = cpn,
             watchtimeUrl = watchtimeUrl,
-            lengthSeconds = response.videoDetails?.lengthSeconds?.toLongOrNull(),
+            lengthSeconds = length,
             flushIntervalSeconds = response.playbackTracking?.videostatsDefaultFlushIntervalSeconds,
             transport = transport,
             session = session,
@@ -276,13 +298,26 @@ class InnerTube(
         val flushIntervalMs: Long = (flushIntervalSeconds ?: 40).coerceIn(10, 120) * 1000L
         val hasWatchtime: Boolean get() = watchtimeUrl != null
 
-        /** Segments are media-time [start, end] pairs in seconds; returns false when nothing was sent. */
+        /**
+         * Segments are media-time [start, end] pairs in seconds; returns false when nothing was sent.
+         * Nothing is when the true length is not known: YouTube can take any position as the end.
+         */
         suspend fun sendWatchtime(
             segments: List<Pair<Double, Double>>,
             currentMediaSeconds: Double,
             realTimeSeconds: Double,
             playing: Boolean,
             final: Boolean,
+        ): Boolean =
+            lengthSeconds != null && send(segments, currentMediaSeconds, realTimeSeconds, playing, final, lengthSeconds)
+
+        private suspend fun send(
+            segments: List<Pair<Double, Double>>,
+            currentMediaSeconds: Double,
+            realTimeSeconds: Double,
+            playing: Boolean,
+            final: Boolean,
+            length: Long?,
         ): Boolean {
             val baseUrl = watchtimeUrl ?: return false
             if (segments.isEmpty() || transport.sessionSnapshot() != session || !isHistoryEnabled()) return false
@@ -290,7 +325,7 @@ class InnerTube(
                 buildString {
                     append(baseUrl)
                     val query = Url(baseUrl).parameters
-                    if (lengthSeconds != null && !query.contains("len")) append("&len=").append(lengthSeconds)
+                    if (length != null && !query.contains("len")) append("&len=").append(length)
                     if (!query.contains("state")) append("&state=").append(if (playing) "playing" else "paused")
                 }
             val status = transport.registerWatchtimeWithSession(
@@ -314,16 +349,20 @@ class InnerTube(
 
         /**
          * FletchTunes (row 252): reports the whole video as watched, ending a second short of its
-         * length, as yt-dlp's --mark-watched does. False when nothing was sent.
+         * length, as yt-dlp's --mark-watched does. YouTube can give no length for a podcast-feed
+         * episode; [knownLengthSeconds] is then used, or if there is none a minute without a length,
+         * which is what was seen to mark one as played. False when nothing was sent.
          */
-        suspend fun markWatched(): Boolean {
-            val end = ((lengthSeconds ?: return false) - 1).takeIf { it > 0 }?.toDouble() ?: return false
-            return sendWatchtime(
+        suspend fun markWatched(knownLengthSeconds: Long? = null): Boolean {
+            val length = lengthSeconds ?: knownLengthSeconds?.takeIf { it > 0 }
+            val end = (length?.let { (it - 1).coerceAtLeast(1) } ?: 60L).toDouble()
+            return send(
                 segments = listOf(0.0 to end),
                 currentMediaSeconds = end,
                 realTimeSeconds = end,
                 playing = false,
                 final = true,
+                length = length,
             )
         }
 
@@ -357,13 +396,7 @@ class InnerTube(
                     "${f.itag}:${f.mimeType.substringBefore(';')}:w=${f.width}:$host"
                 },
         )
-        val format =
-            formats.firstOrNull { f ->
-                val url = f.url?.let { runCatching { Url(it) }.getOrNull() } ?: return@firstOrNull false
-                f.width == null && f.mimeType.startsWith("audio/", ignoreCase = true) &&
-                    url.protocol.name == "https" && url.user == null &&
-                    url.host != "googlevideo.com" && !url.host.endsWith(".googlevideo.com")
-            } ?: return null
+        val format = response.publisherFormat() ?: return null
         return PublisherAudio(
             url = checkNotNull(format.url),
             mimeType = format.mimeType,
@@ -377,6 +410,51 @@ class InnerTube(
             watchtimeUrl = response.playbackTracking?.videostatsWatchtimeUrl?.baseUrl,
             expiresInSeconds = streamingData?.expiresInSeconds,
         )
+    }
+
+    /** The publisher's own audio file, when that is what YouTube serves for this episode. */
+    private fun PlayerResponse.publisherFormat() =
+        (streamingData?.formats.orEmpty() + streamingData?.adaptiveFormats.orEmpty()).firstOrNull { f ->
+            val url = f.url?.let { runCatching { Url(it) }.getOrNull() } ?: return@firstOrNull false
+            f.width == null && f.mimeType.startsWith("audio/", ignoreCase = true) &&
+                url.protocol.name == "https" && url.user == null &&
+                url.host != "googlevideo.com" && !url.host.endsWith(".googlevideo.com")
+        }
+
+    /**
+     * FletchTunes (row 252): whether [videoId] is a podcast-feed episode, played from the publisher's
+     * file (true), or a video YouTube itself holds, with a length (false). Null when the answer does
+     * not say. Only reads.
+     */
+    suspend fun isPublisherHosted(videoId: String): Boolean? {
+        val transport = innerTubeX
+        val session = transport.sessionSnapshot()
+        if (session.cookie.isNullOrBlank()) return null
+        val response = transport.playerWithSessionBound(
+            client = YouTubeClient.WEB_REMIX,
+            videoId = videoId,
+            playlistId = null,
+            signatureTimestamp = null,
+            poToken = null,
+            requestVisitorData = null,
+            requestSession = session,
+        ).requireSuccess("isPublisherHosted").body<PlayerResponse>()
+        val streaming = response.streamingData
+        val formats = streaming?.formats.orEmpty() + streaming?.adaptiveFormats.orEmpty()
+        val onYouTube =
+            streaming?.serverAbrStreamingUrl != null || formats.any { f ->
+                f.signatureCipher != null ||
+                    f.url?.let { runCatching { Url(it).host }.getOrNull() }?.endsWith(".googlevideo.com") == true
+            }
+        val length = response.videoDetails?.lengthSeconds?.toLongOrNull()
+        val hosted =
+            when {
+                response.publisherFormat() != null -> true
+                onYouTube && length != null && length > 0 -> false
+                else -> null
+            }
+        Timber.tag(STATS_TAG).i("publisher-hosted $videoId: $hosted (length=$length, on YouTube=$onYouTube)")
+        return hosted
     }
 
     class PublisherAudio(

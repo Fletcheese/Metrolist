@@ -88,7 +88,13 @@ class PlayedQueuesTest {
 
     private fun episodes(vararg ids: String) = ids.map(::episode)
 
-    private fun youtube(vararg percent: Pair<String, Int>) =
+    /** What YouTube says of videos it holds itself. */
+    private fun youtube(vararg percent: Pair<String, Int>) {
+        percent.forEach { (id, _) -> EpisodeResumeHints.rememberHosting(id, byPublisher = false) }
+        youtubeSays(*percent)
+    }
+
+    private fun youtubeSays(vararg percent: Pair<String, Int>) =
         EpisodeResumeHints.remember(percent.map { (id, p) -> EpisodeProgress.Ref(id, p, 3600) })
 
     private fun finish(id: String) = EpisodeMarks.set(id, EpisodeMarks.State.FINISHED)
@@ -115,6 +121,78 @@ class PlayedQueuesTest {
         phone.savePosition("w2b", 3_590_000L)
         board.sweepPlayed("test")
         assertEquals(listOf("w2a", "w2b"), board.songIds(id))
+    }
+
+    /** Lex #507: 16:27 in, no stored length, and YouTube shows it as played. */
+    @Test
+    fun `an episode part-way here stays, and keeps its place, though YouTube says played`() = runBlocking {
+        val lex = episode("lex507").copy(duration = -1)
+        val id = board.startQueue(null, "One", listOf(lex) + episodes("p1b", "p1c"))
+        youtube("lex507" to 100, "p1b" to 100)
+        phone.savePosition("lex507", 987_000L)
+        phone.savePosition("p1b", 1_800_000L)
+        board.sweepPlayed("test")
+        assertEquals(listOf("lex507", "p1b", "p1c"), board.songIds(id))
+        // Starting it is not starting a played one again, which would lose the place.
+        assertTrue(board.keepPlayed(listOf("lex507")).isEmpty())
+        assertEquals(987_000L, withContext(Dispatchers.IO) { phone.database.dao.getPlaybackPosition("lex507") })
+        assertTrue(board.playedInQueues().isEmpty())
+        assertEquals(listOf("lex507", "p1b"), board.keptInQueues().map { it.episodeId })
+        // Finished or marked here, it goes.
+        finish("lex507")
+        board.sweepPlayed("test")
+        assertEquals(listOf("p1b", "p1c"), board.songIds(id))
+    }
+
+    /** The tablet has no position for what he is part-way through on the phone. */
+    @Test
+    fun `with no position here a podcast-feed episode stays, and so does one not yet known to be`() = runBlocking {
+        val id = shared("p2feed", "p2unknown", "p2video")
+        tablet.board.releaseSweep()
+        phone.savePosition("p2feed", 987_000L)
+        youtubeSays("p2feed" to 100, "p2unknown" to 100, "p2video" to 100)
+        EpisodeResumeHints.rememberHosting("p2feed", byPublisher = true)
+        EpisodeResumeHints.rememberHosting("p2video", byPublisher = false)
+        assertEquals(listOf("p2unknown"), tablet.board.hostUnknown())
+        tablet.board.sweepPlayed("test")
+        assertEquals(listOf("p2feed", "p2unknown"), tablet.board.songIds(id))
+        EpisodeResumeHints.rememberHosting("p2unknown", byPublisher = false)
+        tablet.board.sweepPlayed("test")
+        assertEquals(listOf("p2feed"), tablet.board.songIds(id))
+        // Its end reached here as well: gone, whoever holds it.
+        tablet.savePosition("p2feed", 3_597_000L)
+        tablet.board.sweepPlayed("test")
+        assertTrue(tablet.board.songIds(id).isEmpty())
+    }
+
+    @Test
+    fun `another device's removal does not take out what is part-way here, with an edit of its own`() = runBlocking {
+        val id = shared("p3a", "p3b")
+        board.appendSongs(id, episodes("p3new"))
+        phone.savePosition("p3a", 987_000L)
+        youtube("p3a" to 100)
+        tablet.board.releaseSweep()
+        tablet.board.sweepPlayed("test")
+        assertEquals(listOf("p3b"), tablet.board.songIds(id))
+        assertEquals(QueueBoard.DropsOutcome.TAKEN, board.takePlayedDrops(sent(tablet, id, 2)))
+        assertEquals(listOf("p3a", "p3b", "p3new"), board.songIds(id))
+    }
+
+    @Test
+    fun `a length is saved once, for an episode stored without one`() = runBlocking {
+        board.startQueue(null, "One", listOf(episode("p4a").copy(duration = -1), episode("p4b"), song("p4s").copy(duration = -1)))
+        withContext(Dispatchers.IO) {
+            val dao = phone.database.dao
+            assertEquals(1, dao.fillEpisodeDuration("p4a", 9626))
+            assertEquals(0, dao.fillEpisodeDuration("p4a", 100))
+            assertEquals(0, dao.fillEpisodeDuration("p4b", 100))
+            assertEquals(0, dao.fillEpisodeDuration("p4s", 100))
+            assertEquals(9626, dao.getDuration("p4a"))
+        }
+        // So its progress shows without it being loaded.
+        phone.savePosition("p4a", 987_000L)
+        val rows = phone.database.dao.episodePositions(listOf("p4a")).first()
+        assertEquals(mapOf("p4a" to 10), EpisodeProgress.merge(listOf(EpisodeProgress.Ref("p4a", 100, null)), rows))
     }
 
     @Test

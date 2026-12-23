@@ -30,7 +30,7 @@ class WatchedReportsTest {
             account = { account },
             now = { now },
             send = {
-                if (answer != Sent.LATER) sent += it
+                if (answer != Sent.LATER) sent += it.videoId
                 answer
             },
         )
@@ -43,6 +43,12 @@ class WatchedReportsTest {
         reports.sendDue()
         assertEquals(listOf("feed", "upload"), sent)
         assertNull(reports.nextDueInMs())
+    }
+
+    @Test
+    fun `the length goes with the report, after a restart too`() = runBlocking {
+        reports().add("a", listOf("a"), 0, lengthSeconds = 9626)
+        assertEquals(9626L, reports().pending().single().lengthSeconds)
     }
 
     @Test
@@ -112,8 +118,8 @@ class WatchedReportsTest {
                 account = { account },
                 now = { now },
                 send = {
-                    order += it
-                    if (it == "bad") Sent.FAILED else Sent.DONE
+                    order += it.videoId
+                    if (it.videoId == "bad") Sent.FAILED else Sent.DONE
                 },
             )
         reports.add("bad", listOf("bad"), 0)
