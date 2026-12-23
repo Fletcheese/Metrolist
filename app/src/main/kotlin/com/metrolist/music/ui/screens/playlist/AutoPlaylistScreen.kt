@@ -100,10 +100,13 @@ import com.metrolist.music.constants.SongSortDescendingKey
 import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.constants.YtmSyncKey
+import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.fileNameAndSize
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
+import com.metrolist.music.playback.queue.PlaylistLink
+import com.metrolist.music.playback.queue.UPLOADED_PLAYLIST_ID
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.DraggableScrollbar
@@ -177,6 +180,16 @@ fun AutoPlaylistScreen(
         }
 
     val playlistId = viewModel.playlist
+    // Row 260: these lists have a queue of their own too.
+    val playlistLink =
+        PlaylistLink.auto(
+            when (playlistId) {
+                "liked" -> PlaylistEntity.LIKED_PLAYLIST_ID
+                "uploaded" -> UPLOADED_PLAYLIST_ID
+                else -> PlaylistEntity.DOWNLOADED_PLAYLIST_ID
+            },
+            playlist,
+        )
     val playlistType =
         when (playlistId) {
             "liked" -> PlaylistType.LIKE
@@ -520,6 +533,7 @@ fun AutoPlaylistScreen(
                         item(key = "playlist_header") {
                             AutoPlaylistHeader(
                                 name = playlist,
+                                link = playlistLink,
                                 songs = songs!!,
                                 likeLength = likeLength,
                                 downloadState = downloadState,
@@ -606,12 +620,14 @@ fun AutoPlaylistScreen(
                                             } else if (song.song.id == mediaMetadata?.id) {
                                                 playerConnection.togglePlayPause()
                                             } else {
-                                                playerConnection.playQueue(
+                                                playerConnection.playPlaylist(
+                                                    playlistLink,
                                                     ListQueue(
                                                         title = playlist,
                                                         items = songs!!.map { it.toMediaItem() },
                                                         startIndex = songs!!.indexOfFirst { it.id == song.id },
                                                     ),
+                                                    atSong = true,
                                                 )
                                             }
                                         },
@@ -836,6 +852,7 @@ fun AutoPlaylistScreen(
 @Composable
 private fun AutoPlaylistHeader(
     name: String,
+    link: PlaylistLink,
     songs: List<Song>,
     likeLength: Int,
     downloadState: Int,
@@ -919,12 +936,12 @@ private fun AutoPlaylistHeader(
             // Shuffle Button - Smaller secondary button
             androidx.compose.material3.Surface(
                 onClick = {
-                    playerConnection.playQueue(
+                    playerConnection.playPlaylist(
+                        link,
                         ListQueue(
                             title = name,
                             items = songs.map { it.toMediaItem() },
                         ),
-                        newBoardQueue = true,
                         shuffle = true,
                     )
                 },
@@ -947,7 +964,8 @@ private fun AutoPlaylistHeader(
             // Play Button - Larger primary circular button
             Surface(
                 onClick = {
-                    playerConnection.playQueue(
+                    playerConnection.playPlaylist(
+                        link,
                         ListQueue(
                             title = name,
                             items = songs.map { it.toMediaItem() },

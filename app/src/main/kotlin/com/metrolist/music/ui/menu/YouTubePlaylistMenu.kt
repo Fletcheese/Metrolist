@@ -74,6 +74,8 @@ import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.ExoDownloadService
+import com.metrolist.music.playback.queue.PlaylistLink
+import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.ListDialog
@@ -422,7 +424,15 @@ fun YouTubePlaylistMenu(
                                         },
                                         text = stringResource(R.string.play),
                                         onClick = {
-                                            playerConnection.playQueue(YouTubeQueue(playEndpoint))
+                                            val link = PlaylistLink.online(playlist.id, playlist.title)
+                                            playerConnection.playPlaylist(
+                                                link,
+                                                if (link != null) {
+                                                    YouTubePlaylistQueue(playlistId = playlist.id, playlistTitle = playlist.title)
+                                                } else {
+                                                    YouTubeQueue(playEndpoint)
+                                                },
+                                            )
                                             onDismiss()
                                         },
                                     ),
@@ -441,7 +451,16 @@ fun YouTubePlaylistMenu(
                                         },
                                         text = stringResource(R.string.shuffle),
                                         onClick = {
-                                            playerConnection.playQueue(YouTubeQueue(shuffleEndpoint))
+                                            val link = PlaylistLink.online(playlist.id, playlist.title)
+                                            if (link != null) {
+                                                playerConnection.playPlaylist(
+                                                    link,
+                                                    YouTubePlaylistQueue(playlistId = playlist.id, playlistTitle = playlist.title),
+                                                    shuffle = true,
+                                                )
+                                            } else {
+                                                playerConnection.playQueue(YouTubeQueue(shuffleEndpoint))
+                                            }
                                             onDismiss()
                                         },
                                     ),

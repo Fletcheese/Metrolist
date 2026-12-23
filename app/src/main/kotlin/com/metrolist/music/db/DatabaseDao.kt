@@ -77,8 +77,28 @@ import java.util.Locale
  * Safe pattern: @Query("SELECT * FROM song WHERE id = :songId")
  * Unsafe pattern: @Query("SELECT * FROM song WHERE id = " + userInput) // DO NOT USE
  */
+/** FletchTunes (row 260): what identifies a playlist, without its songs. */
+data class PlaylistName(val id: String, val name: String, val browseId: String?)
+
 @Dao
 interface DatabaseDao {
+    // FletchTunes (row 260), for the link between a playlist and its queue. The first two change
+    // whenever a playlist gains a song (ids are never reused) or a song is liked.
+    @Query("SELECT IFNULL(MAX(id), 0) FROM playlist_song_map")
+    fun newestPlaylistSongMapId(): Flow<Long>
+
+    @Query("SELECT COUNT(1) || '/' || IFNULL(MAX(likedDate), 0) FROM song WHERE liked")
+    fun likedSongsVersion(): Flow<String>
+
+    @Query("SELECT id FROM song WHERE liked ORDER BY likedDate, rowid")
+    suspend fun likedSongIdsOldestFirst(): List<String>
+
+    @Query("SELECT id, name, browseId FROM playlist")
+    suspend fun playlistNames(): List<PlaylistName>
+
+    @Query("SELECT id FROM playlist WHERE browseId IN (:browseIds) LIMIT 1")
+    suspend fun playlistIdByBrowseId(browseIds: List<String>): String?
+
     @Query("SELECT * FROM song WHERE id = :songId LIMIT 1")
     suspend fun songEntity(songId: String): SongEntity?
 

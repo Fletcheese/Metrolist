@@ -34,6 +34,7 @@ import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.withUpdatedMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.MusicService.MusicBinder
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.RemovedQueueSong
 import com.metrolist.music.playback.queue.playOrderToRestore
 import com.metrolist.music.playback.queue.removeQueueSong
@@ -288,6 +289,24 @@ class PlayerConnection(
             Timber.tag(TAG).e(e, "Error in playQueue")
             throw e
         }
+    }
+
+    /**
+     * Row 260: Play or Shuffle on a playlist, or ([atSong]) a tap on one of its songs. Carries on
+     * with the playlist's queue if it has one, else starts [queue] as its queue (see
+     * MusicService.playPlaylist). Play and Shuffle then open the queue they went back to, as the
+     * Queues tab does. A null [link] (a mix, a podcast feed) starts [queue] as before.
+     */
+    fun playPlaylist(link: PlaylistLink?, queue: Queue, shuffle: Boolean = false, atSong: Boolean = false) {
+        if (link == null) {
+            playQueue(queue, newBoardQueue = shuffle, shuffle = shuffle)
+            return
+        }
+        if (!allowInternalSync && shouldBlockPlaybackChanges?.invoke() == true) {
+            Timber.tag("PlayerConnection").d("playPlaylist blocked - Listen Together guest")
+            return
+        }
+        service.playPlaylist(link, queue, shuffle, atSong, onResumed = { if (!atSong) requestOpenQueueSheet() })
     }
 
     /** Row 218: the Queues tab's "Play from beginning" (see MusicService.playQueueFromStart). */

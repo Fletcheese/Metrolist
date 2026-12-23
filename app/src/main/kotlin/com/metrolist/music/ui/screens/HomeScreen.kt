@@ -130,6 +130,7 @@ import com.metrolist.music.db.entities.PlaylistSongMap
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.playback.queues.YouTubeAlbumRadio
@@ -400,7 +401,15 @@ fun CommunityPlaylistCard(
                     onClick = {
                         if (!isListenTogetherGuest) {
                             item.playlist.playEndpoint?.let {
-                                playerConnection?.playQueue(YouTubeQueue(it))
+                                val link = PlaylistLink.online(item.playlist.id, item.playlist.title)
+                                playerConnection?.playPlaylist(
+                                    link,
+                                    if (link != null) {
+                                        YouTubePlaylistQueue(playlistId = item.playlist.id, playlistTitle = item.playlist.title)
+                                    } else {
+                                        YouTubeQueue(it)
+                                    },
+                                )
                             }
                         }
                     },
@@ -1619,31 +1628,34 @@ fun HomeScreen(
                                                                                         val endpoint = item.shuffleEndpoint ?: item.playEndpoint
                                                                                         if (rawType == "LOCAL_PLAYLIST") {
                                                                                             scope.launch {
-                                                                                                val songs =
+                                                                                                val (songs, row) =
                                                                                                     withContext(Dispatchers.IO) {
-                                                                                                        database.playlistSongs(item.id).first()
+                                                                                                        database.playlistSongs(item.id).first() to
+                                                                                                            database.playlist(item.id).first()?.playlist
                                                                                                     }
                                                                                                 if (songs.isNotEmpty()) {
-                                                                                                    playerConnection.playQueue(
+                                                                                                    playerConnection.playPlaylist(
+                                                                                                        PlaylistLink.local(item.id, row?.browseId, row?.name ?: item.title),
                                                                                                         ListQueue(
                                                                                                             title = item.title,
                                                                                                             items = songs.map { it.song.toMediaItem() },
                                                                                                         ),
-                                                                                                        newBoardQueue = true,
                                                                                                         shuffle = true,
                                                                                                     )
                                                                                                 }
                                                                                             }
-                                                                                        } else if (endpoint != null) {
+                                                                                        } else if (endpoint != null &&
+                                                                                            PlaylistLink.online(item.id, item.title) == null
+                                                                                        ) {
                                                                                             playerConnection.playQueue(
                                                                                                 YouTubeQueue(endpoint),
                                                                                                 newBoardQueue = true,
                                                                                                 shuffle = item.shuffleEndpoint == null,
                                                                                             )
                                                                                         } else {
-                                                                                            playerConnection.playQueue(
+                                                                                            playerConnection.playPlaylist(
+                                                                                                PlaylistLink.online(item.id, item.title),
                                                                                                 YouTubePlaylistQueue(playlistId = item.id, playlistTitle = item.title),
-                                                                                                newBoardQueue = true,
                                                                                                 shuffle = true,
                                                                                             )
                                                                                         }

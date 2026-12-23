@@ -93,6 +93,7 @@ import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.PlaylistSongMap
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.ui.component.ExpandableText
 import com.metrolist.music.ui.component.HidePlayedChip
@@ -315,7 +316,8 @@ fun OnlinePlaylistScreen(
                                             } else if (songItem.id == mediaMetadata?.id) {
                                                 playerConnection.togglePlayPause()
                                             } else {
-                                                playerConnection.playQueue(
+                                                playerConnection.playPlaylist(
+                                                    PlaylistLink.online(playlist.id, playlist.title),
                                                     YouTubePlaylistQueue(
                                                         playlistId = playlist.id,
                                                         playlistTitle = playlist.title,
@@ -323,6 +325,7 @@ fun OnlinePlaylistScreen(
                                                         initialContinuation = viewModel.continuation,
                                                         startIndex = index,
                                                     ),
+                                                    atSong = true,
                                                 )
                                             }
                                         },
@@ -717,7 +720,8 @@ private fun OnlinePlaylistHeader(
             Surface(
                 onClick = {
                     if (!isListenTogetherGuest && songs.isNotEmpty()) {
-                        playerConnection.playQueue(
+                        playerConnection.playPlaylist(
+                            PlaylistLink.online(playlist.id, playlist.title),
                             YouTubePlaylistQueue(
                                 playlistId = playlist.id,
                                 playlistTitle = playlist.title,

@@ -121,6 +121,7 @@ import com.metrolist.music.db.entities.PlaylistSongMap
 import com.metrolist.music.extensions.move
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.ActionPromptDialog
 import com.metrolist.music.ui.component.DefaultDialog
@@ -672,12 +673,14 @@ fun LocalPlaylistScreen(
                                             } else if (song.song.id == mediaMetadata?.id) {
                                                 playerConnection.togglePlayPause()
                                             } else {
-                                                playerConnection.playQueue(
+                                                playerConnection.playPlaylist(
+                                                    PlaylistLink.of(playlist!!.playlist),
                                                     ListQueue(
                                                         title = playlist!!.playlist.name,
                                                         items = songs.map { it.song.toMediaItem() },
                                                         startIndex = songs.indexOfFirst { it.map.id == song.map.id },
                                                     ),
+                                                    atSong = true,
                                                 )
                                             }
                                         },
@@ -1333,12 +1336,12 @@ fun LocalPlaylistHeader(
             // Shuffle Button - Smaller secondary button
             Surface(
                 onClick = {
-                    playerConnection.playQueue(
+                    playerConnection.playPlaylist(
+                        PlaylistLink.of(playlist.playlist),
                         ListQueue(
                             title = playlist.playlist.name,
                             items = songs.map { it.song.toMediaItem() },
                         ),
-                        newBoardQueue = true,
                         shuffle = true,
                     )
                 },
@@ -1361,7 +1364,8 @@ fun LocalPlaylistHeader(
             // Play Button - Larger primary circular button
             Surface(
                 onClick = {
-                    playerConnection.playQueue(
+                    playerConnection.playPlaylist(
+                        PlaylistLink.of(playlist.playlist),
                         ListQueue(
                             title = playlist.playlist.name,
                             items = songs.map { it.song.toMediaItem() },

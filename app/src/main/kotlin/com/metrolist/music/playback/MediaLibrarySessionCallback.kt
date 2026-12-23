@@ -47,6 +47,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toggleRepeatMode
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.models.toMediaMetadata
@@ -890,6 +891,9 @@ constructor(
                         .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
                         .map { it.toMediaItem() }
                     if (songs.isEmpty()) return defaultResult
+                    PlaylistLink.online(start.playlistId, start.title)?.let {
+                        carryOnPlaylist(it, ListQueue(title = start.title, items = songs))
+                    }
                     sessionQueue(
                         ListQueue(title = start.title, items = songs, sourceKey = "yt_playlist:${start.playlistId}"),
                         songs,
@@ -948,15 +952,26 @@ constructor(
                     }.first()
 
                     val items = songs.map { it.toMediaItem() }
-                    val queue = ListQueue(title = null, items = items, sourceKey = "playlist:$playlistId")
+                    val link =
+                        service.playlistQueues.linkFor(
+                            playlistId,
+                            when (playlistId) {
+                                PlaylistEntity.LIKED_PLAYLIST_ID -> context.getString(R.string.liked)
+                                PlaylistEntity.DOWNLOADED_PLAYLIST_ID -> context.getString(R.string.offline)
+                                else -> null
+                            },
+                        )
+                    val queue = ListQueue(title = link.title, items = items, sourceKey = link.key)
                     // Check if this is a shuffle action (TalkToMe's "play my music" uses it).
                     // FletchTunes: the songs stay in playlist order and shuffle is turned on with
                     // one fixed order, starting on a random song.
                     if (songId == MusicService.SHUFFLE_ACTION) {
                         if (items.isEmpty()) return defaultResult
+                        carryOnPlaylist(link, queue, shuffle = true)
                         sessionQueue(queue, items, items.indices.random(), C.TIME_UNSET, shuffle = true)
                     } else {
                         playTappedEpisode(items, songs.indexOfFirst { it.id == songId })
+                        carryOnPlaylist(link, queue, tapped = items.firstOrNull { it.mediaId == songId })
                         sessionQueue(
                             queue,
                             items,
@@ -969,23 +984,29 @@ constructor(
                 MusicService.YOUTUBE_PLAYLIST -> {
                     val songId = path.getOrNull(2) ?: return defaultResult
                     val playlistId = path.getOrNull(1) ?: return defaultResult
+                    val link = PlaylistLink.online(playlistId, null)
+                    if (link != null && (songId.isEmpty() || songId == MusicService.SHUFFLE_ACTION)) {
+                        carryOnPlaylist(link, ListQueue(items = emptyList()), shuffle = songId == MusicService.SHUFFLE_ACTION)
+                    }
 
-                    val songs = try {
-                        YouTube.playlist(playlistId).getOrNull()?.songs?.map {
-                            it.toMediaItem()
-                        } ?: emptyList()
+                    val page = try {
+                        YouTube.playlist(playlistId).getOrNull()
                     } catch (e: Exception) {
                         reportException(e)
                         return defaultResult
                     }
+                    val songs = page?.songs?.map { it.toMediaItem() }.orEmpty()
 
-                    val queue = ListQueue(title = null, items = songs, sourceKey = "yt_playlist:$playlistId")
+                    val queue = ListQueue(title = page?.playlist?.title, items = songs, sourceKey = link?.key ?: "yt_playlist:$playlistId")
                     // Check if this is a shuffle action
                     if (songId == MusicService.SHUFFLE_ACTION) {
                         if (songs.isEmpty()) return defaultResult
                         sessionQueue(queue, songs, songs.indices.random(), C.TIME_UNSET, shuffle = true)
                     } else {
                         playTappedEpisode(songs, songs.indexOfFirst { it.mediaId.endsWith(songId) })
+                        if (link != null && songId.isNotEmpty()) {
+                            songs.firstOrNull { it.mediaId.endsWith(songId) }?.let { carryOnPlaylist(link, queue, tapped = it) }
+                        }
                         sessionQueue(
                             queue,
                             songs,
@@ -1200,6 +1221,15 @@ constructor(
             service.playQueue(ListQueue(title = episode.title, items = listOf(episode.toMediaItem()), songOnly = true))
         }
         throw HandledByService()
+    }
+
+    /**
+     * Row 260: Play or Shuffle on a playlist from the car or by voice, or a tap on its song
+     * [tapped], goes on in the playlist's queue, as in the app. Returns, doing nothing, if it has none.
+     */
+    private suspend fun carryOnPlaylist(link: PlaylistLink, queue: Queue, shuffle: Boolean = false, tapped: MediaItem? = null) {
+        val resumed = withContext(Dispatchers.Main) { service.resumeLinkedPlaylist(link, queue, shuffle, tapped) }
+        if (resumed) throw HandledByService()
     }
 
     /** A car tap on an episode in a list: the Podcasts queue. Returns, doing nothing, for music. */

@@ -1,0 +1,181 @@
+/**
+ * Metrolist Project (C) 2026
+ * Licensed under GPL-3.0 | See git history for contributors
+ */
+
+package com.metrolist.music.playback.queue
+
+import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.db.entities.QueueEntity
+
+/*
+ * FletchTunes (row 260): the link between a playlist and its queue. Play and Shuffle on a playlist
+ * go back to its queue where it was, and a song added to the playlist goes on the end of its queue.
+ *
+ * Pure rules, unit-tested on their own (PlaylistLinkTest). QueueBoard and PlaylistQueues apply
+ * them to the database, MusicService to the player.
+ */
+
+private const val LOCAL_PREFIX = "playlist:"
+private const val ONLINE_PREFIX = "yt_playlist:"
+private const val WATCH_PREFIX = "yt_watch:"
+private const val TITLE_PREFIX = "list:"
+
+const val UPLOADED_PLAYLIST_ID = "LP_UPLOADED"
+
+/**
+ * A playlist as the source of a queue. [localId] is its row in this device's library and [browseId]
+ * its YouTube id, whichever are known. A playlist that is on YouTube is keyed by its YouTube id, so
+ * its library page, its online page, the car and the other devices all find the same queue (a
+ * library row's own id is random per device); any other is keyed by its library id. Never by title.
+ */
+data class PlaylistLink(val localId: String?, val browseId: String?, val title: String?) {
+    val key: String = if (browseId != null) ONLINE_PREFIX + browseId else LOCAL_PREFIX + localId
+
+    /** Every key this playlist's queue may have been saved under, [key] included. */
+    val keys: Set<String> =
+        buildSet {
+            add(key)
+            if (localId != null) add(LOCAL_PREFIX + localId)
+            if (browseId != null) {
+                add(ONLINE_PREFIX + "VL" + browseId)
+                add(WATCH_PREFIX + browseId)
+            }
+        }
+
+    companion object {
+        fun of(playlist: PlaylistEntity) = local(playlist.id, playlist.browseId, playlist.name)
+
+        fun local(id: String, browseId: String?, title: String?) = PlaylistLink(id, linkableBrowseId(browseId), title)
+
+        /** Null for what is not a fixed playlist (a mix or radio, a podcast feed): those start as they always have. */
+        fun online(id: String?, title: String?): PlaylistLink? = linkableBrowseId(id)?.let { PlaylistLink(null, it, title) }
+
+        /** The Liked, Downloaded and Uploaded lists, which have no playlist row. */
+        fun auto(id: String, title: String?) = PlaylistLink(id, null, title)
+    }
+}
+
+/**
+ * [id] without YouTube's "VL" browse prefix, or null if it is a mix, a radio, a podcast or a feed.
+ * YouTube Music's own curated playlists are "RDCLAK", the only "RD" ids that are fixed playlists.
+ */
+fun linkableBrowseId(id: String?): String? {
+    val bare = id?.trim()?.removePrefix("VL").orEmpty()
+    return bare.takeIf {
+        it.isNotEmpty() && (!it.startsWith("RD") || it.startsWith("RDCLAK")) &&
+            !it.startsWith("MPSP") && !PodcastQueue.isFeedPlaylist(it)
+    }
+}
+
+/** True if [sourceKey] names a playlist by id. */
+fun isPlaylistKey(sourceKey: String?): Boolean =
+    sourceKey != null && (sourceKey.startsWith(LOCAL_PREFIX) || sourceKey.startsWith(ONLINE_PREFIX))
+
+/** The library id in a "playlist:" key. */
+fun localIdOf(sourceKey: String): String? =
+    sourceKey.takeIf { it.startsWith(LOCAL_PREFIX) }?.removePrefix(LOCAL_PREFIX)
+
+/** The YouTube id in a "yt_playlist:" key. */
+fun browseIdOf(sourceKey: String): String? =
+    sourceKey.takeIf { it.startsWith(ONLINE_PREFIX) }?.removePrefix(ONLINE_PREFIX)?.removePrefix("VL")
+
+/** True if [queue] was made before row 260 from a list called [title]: Play kept the title as its key, Shuffle no key. */
+fun hasLegacyTitle(queue: QueueEntity, title: String?): Boolean =
+    !title.isNullOrBlank() && queue.id != PodcastQueue.ID &&
+        (queue.sourceKey == TITLE_PREFIX + title || (queue.sourceKey == null && queue.title == title))
+
+/**
+ * The queue linked to [link], or null if there is none. A queue archived by hand never counts; one
+ * the weekly sweep archived does. Failing one with the playlist's own key, a queue from before row
+ * 260 is taken by its title, only when [titleIsUnique] (no other playlist has the name) and
+ * [isFromPlaylist] confirms its songs are the playlist's. Among several, a queue still in the list
+ * beats an archived one, then the most recently played wins.
+ */
+suspend fun chooseLinkedQueue(
+    queues: List<QueueEntity>,
+    link: PlaylistLink,
+    handArchived: Set<String>,
+    titleIsUnique: Boolean,
+    isFromPlaylist: suspend (QueueEntity) -> Boolean,
+): QueueEntity? {
+    val best = queues
+        .filter { it.id !in handArchived && it.id != PodcastQueue.ID }
+        .sortedWith(compareBy<QueueEntity> { it.archived }.thenByDescending { it.lastPlayedAt })
+    best.firstOrNull { it.sourceKey in link.keys }?.let { return it }
+    if (!titleIsUnique) return null
+    for (queue in best) if (hasLegacyTitle(queue, link.title) && isFromPlaylist(queue)) return queue
+    return null
+}
+
+/** True if at least half of a queue's songs are the playlist's: enough to say the queue came from it. */
+fun songsAreFromPlaylist(queueSongs: List<String>, playlistSongs: Collection<String>): Boolean {
+    if (queueSongs.isEmpty() || playlistSongs.isEmpty()) return false
+    val inPlaylist = playlistSongs.toHashSet()
+    return queueSongs.count { it in inPlaylist } * 2 >= queueSongs.size
+}
+
+/**
+ * The songs added to a playlist since its queue last looked: in [playlistSongs], not in [seen] and
+ * not in the queue already. Null [seen] (first look, or the playlist's first full sync) adds
+ * nothing. A re-sync that clears and rewrites the playlist adds nothing either, and a song taken
+ * out of the queue by hand is not put back, because both were seen before.
+ */
+fun songsToAppend(playlistSongs: List<String>, seen: Set<String>?, queueSongs: Collection<String>): List<String> {
+    if (seen == null) return emptyList()
+    val inQueue = queueSongs.toHashSet()
+    return playlistSongs.distinct().filter { it !in seen && it !in inQueue }
+}
+
+/**
+ * What the queue has seen of the playlist from now on. A song taken out of the playlist is
+ * forgotten, so adding it again counts as an addition; a playlist found empty (cleared before a
+ * sign-out or a re-sync) forgets nothing, so filling it again does not flood the queue. Null while
+ * the playlist has never had a song.
+ */
+fun seenAfter(playlistSongs: List<String>, seen: Set<String>?): Set<String>? =
+    if (playlistSongs.isEmpty()) seen else playlistSongs.toSet()
+
+/**
+ * For an online playlist's queue from before row 260, which may hold only the pages played so far:
+ * the playlist's songs after the last one the queue has. Songs missing from the middle were taken
+ * out by hand and stay out.
+ */
+fun unloadedTail(playlistSongs: List<String>, queueSongs: Collection<String>): List<String> {
+    val inQueue = queueSongs.toHashSet()
+    val last = playlistSongs.indexOfLast { it in inQueue }
+    return if (last < 0) emptyList() else playlistSongs.drop(last + 1).distinct()
+}
+
+/** How to load a linked queue: see [planLinkedStart]. */
+data class LinkedStart(
+    /** Positions in the saved (play order) song list, in the order to load them. */
+    val order: List<Int>,
+    val index: Int,
+    val positionMs: Long,
+    /** The queue leaves shuffle, its real order being the loaded one. */
+    val unshuffled: Boolean = false,
+)
+
+/**
+ * Where a linked queue starts. Play and Shuffle ([tappedSongId] null) keep its saved song and
+ * position. A tapped song starts from its beginning with shuffle off, as a tap always has, in the
+ * queue's real order ([shuffleOrder], see QueueBoard.savedShuffleOrder), unless [keepShuffle]
+ * ("persistent shuffle" is on). Null if the queue is empty or the tapped song is not in it.
+ */
+fun planLinkedStart(
+    songs: List<String>,
+    currentIndex: Int,
+    positionMs: Long,
+    shuffleOrder: List<Int>?,
+    tappedSongId: String? = null,
+    keepShuffle: Boolean = false,
+): LinkedStart? {
+    if (songs.isEmpty()) return null
+    val saved = songs.indices.toList()
+    if (tappedSongId == null) return LinkedStart(saved, currentIndex.coerceIn(songs.indices), positionMs)
+    val unshuffle = shuffleOrder != null && !keepShuffle
+    val order = if (shuffleOrder != null && unshuffle) saved.sortedBy { shuffleOrder[it] } else saved
+    val index = order.indexOfFirst { songs[it] == tappedSongId }
+    return if (index < 0) null else LinkedStart(order, index, 0L, unshuffled = unshuffle)
+}

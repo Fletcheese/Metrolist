@@ -180,6 +180,7 @@ class QueueBoard @Inject constructor(
                     archived = false,
                 ),
             )
+            seenPlaylistFile(id).delete()
             queueDao.replaceSongMaps(id, items.toSongMaps(id))
             // Row 201: [items] are in their real order, which is the order the queue was made in.
             writeOriginalOrder(id, items.map { it.id })
@@ -205,6 +206,9 @@ class QueueBoard @Inject constructor(
         // place in the queue's real order. Null leaves both as they were.
         shuffled: Boolean? = null,
         realPositions: List<Int>? = null,
+        // Row 260: false when a playlist added songs to a paused queue. Nobody played it here, so
+        // this device's position must not go out as the newest and pull another device back.
+        played: Boolean = true,
     ) =
         withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -222,7 +226,12 @@ class QueueBoard @Inject constructor(
                         file.delete()
                     }
                 }
-                if (currentIndex != null) {
+                if (!played) {
+                    if (currentIndex != null) {
+                        val position = positionMs ?: queueDao.getQueueOnce(id)?.positionMs ?: 0L
+                        queueDao.updatePlaybackPosition(id, currentIndex, items.getOrNull(currentIndex)?.id, position)
+                    }
+                } else if (currentIndex != null) {
                     queueDao.updatePlaybackState(
                         id = id,
                         index = currentIndex,
@@ -235,7 +244,7 @@ class QueueBoard @Inject constructor(
                 }
                 maintainOriginalOrder(id, baseline)
                 if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
-                markPlaybackChanged(id)
+                if (played) markPlaybackChanged(id)
             }
         }
 
@@ -380,6 +389,7 @@ class QueueBoard @Inject constructor(
         mutex.withLock {
             shuffleOrderFile(id).delete()
             originalOrderFile(id).delete()
+            seenPlaylistFile(id).delete()
             pins.set(id, false)
             handArchived.set(id, false)
             queueDao.deleteQueue(id)
@@ -412,22 +422,100 @@ class QueueBoard @Inject constructor(
     suspend fun appendSongs(id: String, songs: List<MediaMetadata>) = withContext(Dispatchers.IO) {
         if (songs.isEmpty()) return@withContext
         mutex.withLock {
-            ensureSongsExist(songs)
-            val baseline = originalOrderBaseline(id)
-            val existingIds = queueDao.getSongMapsOnce(id).map { it.songId }
-            val oldSize = existingIds.size
-            val newIds = existingIds + songs.map { it.id }
-            queueDao.replaceSongMaps(id, newIds.mapIndexed { index, songId -> QueueSongMapEntity(id, songId, index) })
-            if (shuffleOrderFile(id).exists()) {
-                val order = readShuffleOrder(id)
-                if (order != null && order.size == oldSize) writeShuffleOrder(id, order + (oldSize until newIds.size))
-            }
-            maintainOriginalOrder(id, baseline)
+            appendLocked(id, songs)
             queueDao.touch(id, System.currentTimeMillis())
             if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
             markPlaybackChanged(id)
         }
     }
+
+    /** [appendSongs]' change to the saved queue. Call inside the mutex. */
+    private suspend fun appendLocked(id: String, songs: List<MediaMetadata>) {
+        ensureSongsExist(songs)
+        val baseline = originalOrderBaseline(id)
+        val existingIds = queueDao.getSongMapsOnce(id).map { it.songId }
+        val oldSize = existingIds.size
+        val newIds = existingIds + songs.map { it.id }
+        queueDao.replaceSongMaps(id, newIds.mapIndexed { index, songId -> QueueSongMapEntity(id, songId, index) })
+        if (shuffleOrderFile(id).exists()) {
+            val order = readShuffleOrder(id)
+            if (order != null && order.size == oldSize) writeShuffleOrder(id, order + (oldSize until newIds.size))
+        }
+        maintainOriginalOrder(id, baseline)
+    }
+
+    // ---- Playlist links (row 260, see PlaylistLink.kt and PlaylistQueues.kt) -----------------
+
+    suspend fun allQueues(): List<QueueEntity> = withContext(Dispatchers.IO) { queueDao.allQueuesOnce() }
+
+    suspend fun songIds(id: String): List<String> =
+        withContext(Dispatchers.IO) { queueDao.getSongMapsOnce(id).map { it.songId } }
+
+    /**
+     * The queue linked to playlist [link] ([chooseLinkedQueue]), now saved under the playlist's own
+     * key if it was under an older one. [playlistSongs] is only asked for to check a title match.
+     */
+    suspend fun linkedQueue(
+        link: PlaylistLink,
+        titleIsUnique: Boolean,
+        playlistSongs: suspend () -> List<String>,
+    ): QueueEntity? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val queue = chooseLinkedQueue(queueDao.allQueuesOnce(), link, handArchived.get(), titleIsUnique) { candidate ->
+                songsAreFromPlaylist(queueDao.getSongMapsOnce(candidate.id).map { it.songId }, playlistSongs())
+            } ?: return@withLock null
+            if (queue.sourceKey == link.key) return@withLock queue
+            Timber.d("Playlist link: queue ${queue.id} was ${queue.sourceKey}, now ${link.key}")
+            queueDao.updateSourceKey(queue.id, link.key)
+            if (markContentChanged(queue.id)) nudgeSync(SyncNudge.CONTENT)
+            queue.copy(sourceKey = link.key)
+        }
+    }
+
+    /**
+     * Songs added to the playlist queue [id] came from, on its end, for a queue that is not the one
+     * playing. Unlike [appendSongs] this is not the user using the queue, so it neither becomes the
+     * most recent one nor puts off its auto-archive. Songs it already has are left out, and an
+     * archived queue is left alone.
+     */
+    suspend fun appendFromPlaylist(id: String, songs: List<MediaMetadata>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (queueDao.getQueueOnce(id)?.archived != false) return@withLock
+            val inQueue = queueDao.getSongMapsOnce(id).mapTo(HashSet()) { it.songId }
+            val new = songs.filter { inQueue.add(it.id) }
+            if (new.isEmpty()) return@withLock
+            appendLocked(id, new)
+            if (markContentChanged(id)) nudgeSync(SyncNudge.CONTENT)
+        }
+    }
+
+    /**
+     * The songs queue [id] has seen in its playlist, one id per line in a small file beside the
+     * order files; null until it has looked once.
+     */
+    suspend fun seenPlaylistSongs(id: String): Set<String>? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val file = seenPlaylistFile(id)
+            runCatching { if (file.exists()) file.readLines().filterTo(HashSet()) { it.isNotEmpty() } else null }.getOrNull()
+        }
+    }
+
+    suspend fun setSeenPlaylistSongs(id: String, songIds: Set<String>): Unit = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val file = seenPlaylistFile(id)
+            runCatching {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(songIds.joinToString("\n"))
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    tmp.renameTo(file)
+                }
+            }
+        }
+    }
+
+    private fun seenPlaylistFile(id: String) = File(File(context.filesDir, "queue_playlist_seen"), id)
 
     /** Restore from the archive (the Archived section's Restore, or a tap on an archived queue). */
     suspend fun unarchive(id: String) = withContext(Dispatchers.IO) {
@@ -765,15 +853,22 @@ class QueueBoard @Inject constructor(
      * so this device's playback stands: the playing song keeps its place at that index, and the
      * server's playback state is not taken.
      */
-    suspend fun applyRemote(remote: RemoteQueue, force: Boolean = false, livePlayingIndex: Int? = null): Boolean = withContext(Dispatchers.IO) {
+    suspend fun applyRemote(
+        remote: RemoteQueue,
+        force: Boolean = false,
+        livePlayingIndex: Int? = null,
+        // Row 260: the local content this may replace, when it is not the last synced one.
+        replacing: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
         val applied = mutex.withLock {
             val id = remote.id
             val state = queueDao.getSyncState(id)
-            if (!force && state != null && !state.deleted && currentHash(id) != state.syncedHash) return@withLock false
+            if (!force && state != null && !state.deleted && currentHash(id) != (replacing ?: state.syncedHash)) return@withLock false
             val content = remote.content
             if (remote.deleted || content == null) {
                 shuffleOrderFile(id).delete()
                 originalOrderFile(id).delete()
+                seenPlaylistFile(id).delete()
                 pins.set(id, false)
                 handArchived.set(id, false)
                 queueDao.deleteQueue(id)

@@ -191,4 +191,33 @@ class QueueSyncMergeTest {
         val state = synced().copy(playbackAt = 500, playbackSyncedAt = 100)
         assertEquals(ContentDecision.None, decideContent(base, state, remote(3, playbackAt = 400)))
     }
+
+    // --- A playlist's queue that both devices added the playlist's songs to (row 260) ---
+
+    private fun linked(vararg songs: String) = content(songs = songs.toList()).copy(sourceKey = "yt_playlist:PL1")
+
+    @Test
+    fun theCopyWithMoreSongsOnTheEndWinsWithoutAsking() {
+        assertEquals(AppendWinner.REMOTE, appendOnlyWinner(linked("a", "b"), linked("a", "b", "c")))
+        assertEquals(AppendWinner.LOCAL, appendOnlyWinner(linked("a", "b", "c"), linked("a", "b").copy(pinned = false)))
+    }
+
+    @Test
+    fun aShuffledCopyMustKeepTheSameShuffleOrder() {
+        val short = linked("c", "a", "b").copy(shuffled = true, shuffleOrder = listOf(2, 0, 1))
+        val long = linked("c", "a", "b", "d").copy(shuffled = true, shuffleOrder = listOf(2, 0, 1, 3))
+        assertEquals(AppendWinner.REMOTE, appendOnlyWinner(short, long))
+        assertEquals(null, appendOnlyWinner(short, long.copy(shuffleOrder = listOf(1, 0, 2, 3))))
+        assertEquals(null, appendOnlyWinner(short, long.copy(shuffled = false)))
+    }
+
+    @Test
+    fun anythingElseIsStillAConflict() {
+        assertEquals(null, appendOnlyWinner(linked("a", "b", "x"), linked("a", "b", "y")))
+        assertEquals(null, appendOnlyWinner(linked("a", "b"), linked("b", "a", "c")))
+        assertEquals(null, appendOnlyWinner(linked("a"), linked("a", "b").copy(title = "Renamed")))
+        assertEquals(null, appendOnlyWinner(linked("a"), linked("a", "b").copy(archived = true)))
+        // Not a playlist's queue.
+        assertEquals(null, appendOnlyWinner(content(songs = listOf("a")), content(songs = listOf("a", "b"))))
+    }
 }

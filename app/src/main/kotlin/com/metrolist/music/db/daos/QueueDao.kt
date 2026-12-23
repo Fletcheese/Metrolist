@@ -93,6 +93,10 @@ interface QueueDao {
     @Query("UPDATE queue SET shuffled = :shuffled WHERE id = :id")
     suspend fun updateShuffled(id: String, shuffled: Boolean)
 
+    /** FletchTunes (row 260): links a queue to its playlist. */
+    @Query("UPDATE queue SET sourceKey = :sourceKey WHERE id = :id")
+    suspend fun updateSourceKey(id: String, sourceKey: String)
+
     @Query("UPDATE queue SET title = :title WHERE id = :id")
     suspend fun renameQueue(id: String, title: String)
 

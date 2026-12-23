@@ -6,6 +6,8 @@
 package com.metrolist.music.playback.queue.sync
 
 import com.metrolist.music.db.entities.QueueSyncEntity
+import com.metrolist.music.playback.queue.isPlaylistKey
+import com.metrolist.music.playback.queue.realOrderOf
 
 /**
  * FletchTunes queue sync: what to do with one queue, given this device's copy and the server's.
@@ -97,3 +99,33 @@ fun decidePlayback(localExists: Boolean, state: QueueSyncEntity?, remote: Remote
         else -> PlaybackDecision.None
     }
 }
+
+enum class AppendWinner { LOCAL, REMOTE }
+
+/**
+ * Row 260: both devices changed a playlist's queue, but one copy is just the other with more songs
+ * on the end. That is two devices each passing on songs added to the playlist, one having seen more
+ * of them so far, so the longer copy wins without asking. Null for anything else.
+ */
+fun appendOnlyWinner(local: QueueContent, remote: QueueContent): AppendWinner? {
+    if (!isPlaylistKey(local.sourceKey) || local.sourceKey != remote.sourceKey) return null
+    if (local.title != remote.title || local.shuffled != remote.shuffled) return null
+    if ((local.pinned == true) != (remote.pinned == true) || (local.archived == true) != (remote.archived == true)) return null
+    return when {
+        remote.extends(local) -> AppendWinner.REMOTE
+        local.extends(remote) -> AppendWinner.LOCAL
+        else -> null
+    }
+}
+
+private fun QueueContent.extends(shorter: QueueContent): Boolean {
+    if (songs.size <= shorter.songs.size) return false
+    if (!songs.map { it.id }.startsWith(shorter.songs.map { it.id })) return false
+    if (shuffled && !shuffleOrder.orEmpty().startsWith(shorter.shuffleOrder.orEmpty())) return false
+    return original().startsWith(shorter.original())
+}
+
+private fun QueueContent.original(): List<String> =
+    originalOrder ?: realOrderOf(songs.map { it.id }, shuffled, shuffleOrder)
+
+private fun <T> List<T>.startsWith(other: List<T>) = size >= other.size && subList(0, other.size) == other

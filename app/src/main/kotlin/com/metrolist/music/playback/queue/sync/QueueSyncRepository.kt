@@ -276,7 +276,10 @@ class QueueSyncRepository @Inject constructor(
             }
             is ContentDecision.Adopt -> adopt(id, decision.remote, localHash)
             is ContentDecision.Conflict -> {
-                if (!isPodcastMerge(id, state, decision.remote)) return Outcome.Conflicted(conflictFor(id, decision.remote, state))
+                if (!isPodcastMerge(id, state, decision.remote)) {
+                    return settleAppends(api, id, state, decision.remote, device)
+                        ?: Outcome.Conflicted(conflictFor(id, decision.remote, state))
+                }
                 val outcome = mergePodcastQueue(api, id, decision.remote, device)
                 if (outcome != Outcome.Done) return outcome
             }
@@ -338,7 +341,11 @@ class QueueSyncRepository @Inject constructor(
                     is ContentDecision.ApplyRemote -> if (queueBoard.applyRemote(remote)) Outcome.Done else Outcome.Deferred
                     // The Podcasts queue merges on the next pass rather than asking.
                     is ContentDecision.Conflict ->
-                        if (isPodcastMerge(id, state, again.remote)) Outcome.Deferred else Outcome.Conflicted(conflictFor(id, again.remote, state))
+                        if (isPodcastMerge(id, state, again.remote) || appendWinner(state, content, again.remote) != null) {
+                            Outcome.Deferred
+                        } else {
+                            Outcome.Conflicted(conflictFor(id, again.remote, state))
+                        }
                     else -> if (isPodcastMerge(id, state, remote)) Outcome.Deferred else Outcome.Conflicted(conflictFor(id, remote, state))
                 }
             }
@@ -352,6 +359,36 @@ class QueueSyncRepository @Inject constructor(
      */
     private fun isPodcastMerge(id: String, state: QueueSyncEntity?, remote: RemoteQueue): Boolean =
         id == PodcastQueue.ID && state?.deleted != true && !remote.deleted && remote.content != null
+
+    private fun appendWinner(state: QueueSyncEntity?, local: QueueContent, remote: RemoteQueue): AppendWinner? {
+        if (state?.deleted == true || remote.deleted) return null
+        return remote.content?.let { appendOnlyWinner(local, it) }
+    }
+
+    /**
+     * Row 260: a playlist's queue that got the playlist's new songs on two devices, one of them
+     * further along ([appendOnlyWinner]), settled without a prompt. Null if it is a real conflict.
+     */
+    private suspend fun settleAppends(
+        api: QueueSyncApi,
+        id: String,
+        state: QueueSyncEntity?,
+        remote: RemoteQueue,
+        device: String,
+    ): Outcome? {
+        val (local, hash) = queueBoard.exportForSync(id) ?: return null
+        return when (appendWinner(state, local, remote) ?: return null) {
+            AppendWinner.REMOTE -> {
+                // Playing here: wait for a pause, as other synced changes do.
+                if (queueBoard.isLoadedInPlayer(id) && queueBoard.playerPlaying) return Outcome.Deferred
+                if (queueBoard.applyRemote(remote, replacing = hash)) Outcome.Done else Outcome.Deferred
+            }
+            AppendWinner.LOCAL -> {
+                queueBoard.updateSyncState(id) { it.copy(baseRev = remote.rev, syncedHash = remote.content!!.hash()) }
+                pushContent(api, id, force = false, device = device)
+            }
+        }
+    }
 
     private suspend fun mergePodcastQueue(api: QueueSyncApi, id: String, remote: RemoteQueue, device: String): Outcome {
         // Playing here: wait for a pause, as other synced changes do.

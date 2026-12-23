@@ -55,6 +55,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.DefaultDialog
@@ -331,7 +332,8 @@ fun PlaylistMenu(
                                 onClick = {
                                     onDismiss()
                                     if (songs.isNotEmpty()) {
-                                        playerConnection.playQueue(
+                                        playerConnection.playPlaylist(
+                                            PlaylistLink.of(playlist.playlist),
                                             ListQueue(
                                                 title = playlist.playlist.name,
                                                 items = songs.map(Song::toMediaItem),
@@ -353,12 +355,12 @@ fun PlaylistMenu(
                                 onClick = {
                                     onDismiss()
                                     if (songs.isNotEmpty()) {
-                                        playerConnection.playQueue(
+                                        playerConnection.playPlaylist(
+                                            PlaylistLink.of(playlist.playlist),
                                             ListQueue(
                                                 title = playlist.playlist.name,
                                                 items = songs.map(Song::toMediaItem),
                                             ),
-                                            newBoardQueue = true,
                                             shuffle = true,
                                         )
                                     }

@@ -17,6 +17,7 @@ import com.metrolist.innertube.pages.MoodAndGenres
 import com.metrolist.innertube.pages.PlaylistPage
 import com.metrolist.music.R
 import com.metrolist.music.playback.PlayerConnection
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -161,7 +162,8 @@ object DiscoverGenres {
             return false
         }
         Timber.tag(TAG).d("play %s -> %s (%s), %d songs", row.id, start.title, start.playlistId, start.songs.size)
-        playerConnection.playQueue(
+        playerConnection.playPlaylist(
+            PlaylistLink.online(start.playlistId, start.title),
             YouTubePlaylistQueue(
                 playlistId = start.playlistId,
                 playlistTitle = start.title,
