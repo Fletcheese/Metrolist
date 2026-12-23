@@ -74,6 +74,40 @@ object EpisodeProgress {
         return positionMs < durationSeconds * 1000L - PodcastQueue.FINISHED_REMAINING_MS
     }
 
+    /**
+     * Whether starting an episode keeps the place saved here, though it counts as played: it is
+     * part-way here and was not finished or marked watched in the app, so only YouTube says it was
+     * finished. YouTube has been wrong about that, and a place once overwritten is gone.
+     */
+    fun keepsPlace(
+        positionMs: Long?,
+        durationSeconds: Int?,
+        finishedInApp: Boolean,
+    ): Boolean = !finishedInApp && isPartWay(positionMs, durationSeconds)
+
+    /**
+     * Where an episode starts, or null for the top: the furthest of the position saved here and
+     * YouTube's progress, unless it was played ([percent]) and no place is to be kept ([keepsPlace]).
+     */
+    fun resumeAt(
+        youtubePercent: Int?,
+        savedPositionMs: Long?,
+        durationMs: Long?,
+        mark: EpisodeMarks.Mark?,
+        onYouTube: Boolean,
+    ): Long? {
+        if (savedPositionMs != null && durationMs != null && savedPositionMs >= durationMs - PodcastQueue.FINISHED_REMAINING_MS) return null
+        val seconds = durationMs?.let { (it / 1000).toInt() }
+        val finishedInApp = mark?.state == EpisodeMarks.State.FINISHED && mark.video == null
+        if (!keepsPlace(savedPositionMs, seconds, finishedInApp) &&
+            isPlayed(percent(youtubePercent, savedPositionMs, seconds, mark?.state, onYouTube))
+        ) {
+            return null
+        }
+        val youtubeMs = if (youtubePercent != null && !isPlayed(youtubePercent) && durationMs != null) durationMs * youtubePercent / 100 else 0L
+        return maxOf(savedPositionMs ?: 0L, youtubeMs).takeIf { it > 0 }
+    }
+
     /** How much of the artwork reads as played, 0 to 1; a played episode is wholly marked. */
     fun fraction(percent: Int?): Float =
         when {

@@ -6,6 +6,7 @@ import com.metrolist.music.utils.YouTubeMarks.HistoryRow
 import com.metrolist.music.utils.YouTubeMarks.Reading
 import com.metrolist.music.utils.YouTubeMarks.Row
 import com.metrolist.music.utils.YouTubeMarks.Seen
+import com.metrolist.music.utils.YouTubeMarks.Source
 import com.metrolist.music.utils.YouTubeMarks.Upload
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,7 +31,7 @@ class YouTubeMarksTest {
 
     /** One show's page, newest first, at [hours] o'clock. */
     private fun page(hours: Int, vararg rows: Pair<String, Int?>, signedIn: Boolean? = true, account: String = "me", show: String? = "show", playing: String? = null) =
-        YouTubeMarks.observeEpisodes(account, rows.map { (id, p) -> Row(id, p, show) }, signedIn, playing, now = hours * hour)
+        YouTubeMarks.observeEpisodes(account, Source.SHOW_PAGE, rows.map { (id, p) -> Row(id, p, show) }, signedIn, playing, now = hours * hour)
 
     private fun history(hours: Int, vararg rows: Pair<String, Int?>, signedIn: Boolean? = true) =
         YouTubeMarks.observeHistory(
@@ -129,7 +130,7 @@ class YouTubeMarksTest {
         page(1, "a" to 0, "b" to 5)
         YouTubeMarks.told("me", "a", now = 2 * hour)
         // Not shown yet, a moment later.
-        YouTubeMarks.observeEpisodes("me", listOf(Row("a", 0, "show"), Row("b", 5, "show")), true, now = 2 * hour + 60_000)
+        YouTubeMarks.observeEpisodes("me", Source.SHOW_PAGE, listOf(Row("a", 0, "show"), Row("b", 5, "show")), true, now = 2 * hour + 60_000)
         page(3, "a" to 100, "b" to 5)
         assertEquals(Seen.OLD, seen("a"))
         // Nor one never read.
@@ -248,5 +249,179 @@ class YouTubeMarksTest {
         assertEquals(listOf(Seen.OLD, Seen.NEW), listOf("u1", "u2").map { seen(it) })
         history(5, "u2" to 30, "u1" to 100, *older)
         assertTrue(YouTubeMarks.ledger("me").uploads.isEmpty())
+    }
+
+    // --- answers that disagree ---
+
+    private val lists = listOf(Source.SHOW_PAGE, Source.NEW_EPISODES, Source.HISTORY)
+
+    /** [source] gives [id] at [percent], among others; [at] in milliseconds. */
+    private fun says(source: Source, percent: Int, at: Long, id: String = "v") =
+        assertTrue(
+            if (source == Source.HISTORY) {
+                YouTubeMarks.observeHistory("me", listOf(HistoryRow(id, percent, Upload("Title", "show", 3600)), HistoryRow("other", 30, null)), true, at)
+            } else {
+                YouTubeMarks.observeEpisodes("me", source, listOf(Row(id, percent, "show"), Row("other", 30, "show")), true, now = at)
+            },
+        )
+
+    private fun restart() {
+        val file = folder.root.resolve("restart.json")
+        YouTubeMarks.awaitWrites()
+        YouTubeMarks.reset()
+        YouTubeMarks.attach(file)
+    }
+
+    /** The first start of the first build with this: 0.297 s apart, and again nine seconds later. */
+    @Test
+    fun `New Episodes without the mark and the show page with it are not a watch`() {
+        val start = 100 * hour
+        says(Source.NEW_EPISODES, 0, start)
+        says(Source.SHOW_PAGE, 100, start + 297)
+        assertEquals(Seen.OLD, seen("v"))
+        says(Source.NEW_EPISODES, 0, start + 8_963)
+        says(Source.SHOW_PAGE, 100, start + 9_260)
+        assertEquals(Seen.OLD, seen("v"))
+        assertEquals(listOf("v"), YouTubeMarks.disputed("me"))
+        val told = YouTubeMarks.describe("me", "v")
+        assertTrue(told, "New Episodes 0%" in told && "show page 100%" in told)
+        // Nor when New Episodes comes round to it days later.
+        says(Source.NEW_EPISODES, 100, start + 50 * hour)
+        says(Source.SHOW_PAGE, 100, start + 50 * hour + 297)
+        assertEquals(Seen.OLD, seen("v"))
+    }
+
+    @Test
+    fun `no two lists that keep disagreeing make a watch, in either order, however far apart, restarted or not`() {
+        for (not in lists) for (played in lists - not) for (playedFirst in listOf(true, false)) for (gap in listOf(297L, 2 * hour, 60 * hour)) for (restarted in listOf(true, false)) {
+            YouTubeMarks.awaitWrites()
+            YouTubeMarks.reset()
+            folder.root.resolve("restart.json").delete()
+            YouTubeMarks.attach(folder.root.resolve("restart.json"))
+            var at = 100 * hour
+            repeat(4) {
+                for (source in if (playedFirst) listOf(played, not) else listOf(not, played)) {
+                    says(source, if (source == played) 100 else 0, at)
+                    assertTrue("$not says 0, $played 100, playedFirst=$playedFirst, gap=$gap, $restarted", seen("v") != Seen.NEW)
+                    at += gap
+                    if (restarted) restart()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `one list that contradicts itself within the hour is not a watch, then or later`() {
+        for (source in lists) {
+            YouTubeMarks.reset()
+            says(source, 0, 100 * hour)
+            says(source, 100, 100 * hour + 297)
+            assertEquals(Seen.OLD, seen("v"))
+            says(source, 100, 110 * hour)
+            says(source, 0, 111 * hour)
+            says(source, 100, 113 * hour)
+            assertEquals(Seen.OLD, seen("v"))
+        }
+        // Nor one answer that has it both ways.
+        page(1, "a" to 0, "b" to 5)
+        page(9, "a" to 0, "a" to 100, "b" to 5)
+        page(20, "a" to 100, "b" to 5)
+        assertEquals(Seen.OLD, seen("a"))
+    }
+
+    @Test
+    fun `a show page first opened days later proves nothing`() {
+        restart()
+        says(Source.NEW_EPISODES, 0, 100 * hour)
+        says(Source.NEW_EPISODES, 0, 170 * hour)
+        restart()
+        says(Source.SHOW_PAGE, 100, 200 * hour)
+        assertEquals(Seen.OLD, seen("v"))
+    }
+
+    @Test
+    fun `New Episodes alone never proves a watch`() {
+        says(Source.NEW_EPISODES, 0, 100 * hour)
+        says(Source.NEW_EPISODES, 100, 150 * hour)
+        says(Source.NEW_EPISODES, 100, 160 * hour)
+        assertEquals(Seen.OLD, seen("v"))
+    }
+
+    @Test
+    fun `an episode finished in YouTube after both lists were read is new`() {
+        restart()
+        says(Source.NEW_EPISODES, 10, 100 * hour)
+        says(Source.SHOW_PAGE, 10, 100 * hour + 297)
+        restart()
+        says(Source.NEW_EPISODES, 100, 106 * hour)
+        says(Source.SHOW_PAGE, 100, 106 * hour + 297)
+        assertEquals(Reading(Seen.NEW, 106 * hour + 297, after = 100 * hour + 297), YouTubeMarks.reading("me", "v"))
+    }
+
+    @Test
+    fun `it waits while New Episodes still has it as not played, until that agrees or drops it`() {
+        fun finishedOnThePage() {
+            YouTubeMarks.reset()
+            says(Source.NEW_EPISODES, 0, 100 * hour)
+            says(Source.SHOW_PAGE, 0, 100 * hour)
+            says(Source.NEW_EPISODES, 0, 106 * hour)
+            says(Source.SHOW_PAGE, 100, 106 * hour + 297)
+            assertEquals(Seen.UNPLAYED, seen("v"))
+        }
+        finishedOnThePage()
+        says(Source.NEW_EPISODES, 100, 112 * hour)
+        assertEquals(Seen.NEW, seen("v"))
+        finishedOnThePage()
+        says(Source.NEW_EPISODES, 0, 112 * hour, id = "w")
+        says(Source.SHOW_PAGE, 100, 112 * hour + 297)
+        assertEquals(Seen.NEW, seen("v"))
+        // And one that counted stops counting if another list then says otherwise.
+        says(Source.NEW_EPISODES, 0, 118 * hour)
+        assertEquals(Seen.UNPLAYED, seen("v"))
+    }
+
+    @Test
+    fun `a mark soon after the last look without it waits for a later one`() {
+        says(Source.SHOW_PAGE, 0, 100 * hour)
+        says(Source.SHOW_PAGE, 0, 110 * hour)
+        says(Source.SHOW_PAGE, 100, 110 * hour + hour / 2)
+        assertEquals(Seen.UNPLAYED, seen("v"))
+        says(Source.SHOW_PAGE, 100, 112 * hour)
+        assertEquals(Reading(Seen.NEW, 110 * hour + hour / 2, after = 110 * hour), YouTubeMarks.reading("me", "v"))
+    }
+
+    @Test
+    fun `an old mark does not become new by a passing zero`() {
+        page(1, "a" to 100, "b" to 5)
+        page(10, "a" to 0, "b" to 5)
+        page(20, "a" to 100, "b" to 5)
+        assertEquals(Seen.OLD, seen("a"))
+    }
+
+    @Test
+    fun `an episode higher on the show page than in New Episodes did not come out since`() {
+        YouTubeMarks.observeEpisodes("me", Source.NEW_EPISODES, listOf(Row("c", 0, "show"), Row("d", 5, "show")), true, now = hour)
+        page(9, "a" to 100, "b" to 100, "c" to 0, "d" to 5)
+        assertEquals(listOf(Seen.OLD, Seen.OLD), listOf("a", "b").map { seen(it) })
+    }
+
+    @Test
+    fun `what the first build noted is not used`() {
+        val file = folder.root.resolve("youtube_marks.json")
+        file.writeText(
+            """{"me":{"readings":{"a":{"seen":"NEW","at":3600297,"after":3600000},"b":{"seen":"UNPLAYED","at":3600000},"c":{"seen":"OLD","at":3600000}},""" +
+                """"shows":{"show":{"ids":["b","c"],"at":3600000}},"history":{"ids":["x","y"],"at":3600000}}}""",
+        )
+        YouTubeMarks.attach(file)
+        assertEquals(setOf("a"), YouTubeMarks.dropped)
+        assertNull(YouTubeMarks.reading("me", "a"))
+        page(50, "a" to 100, "b" to 100, "c" to 100)
+        assertEquals(listOf(Seen.OLD, Seen.OLD, Seen.OLD), listOf("a", "b", "c").map { seen(it) })
+        // It is gone from the file too, and the next start keeps what this one noted.
+        YouTubeMarks.awaitWrites()
+        YouTubeMarks.reset()
+        YouTubeMarks.attach(file)
+        assertTrue(YouTubeMarks.dropped.isEmpty())
+        assertEquals(Seen.OLD, seen("a"))
     }
 }

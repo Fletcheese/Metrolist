@@ -146,6 +146,12 @@ class App :
 
         // Plant logging before extraction services initialize.
         Timber.plant(Timber.DebugTree())
+        com.metrolist.music.utils.EpisodeMarks.dropped.forEach { (id, mark) ->
+            Timber.tag("YouTubeWatched").i("Took away an older build's mark: $id was finished only by YouTube's word (video ${mark.video}, dated ${java.util.Date(mark.at)})")
+        }
+        com.metrolist.music.utils.YouTubeMarks.dropped.takeIf { it.isNotEmpty() }?.let {
+            Timber.tag("YouTubeWatched").i("Looking at YouTube's marks afresh; an older build had these as new: ${it.joinToString()}")
+        }
         InnerTubeXPlayer.initialize(this)
 
         // Pre-read Coil cache size on background to avoid runBlocking in newImageLoader

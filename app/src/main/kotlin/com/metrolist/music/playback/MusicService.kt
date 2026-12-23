@@ -3543,7 +3543,8 @@ class MusicService :
     /**
      * Resumes an episode from the same merged position its listened marker shows: the furthest of
      * the locally saved position and YouTube's playbackProgress (remembered from the list it was
-     * tapped in, see EpisodeResumeHints). An episode the marker calls "Played" starts from the top.
+     * tapped in, see EpisodeResumeHints). An episode the marker calls "Played" starts from the top,
+     * unless only YouTube says so and it is part-way here ([EpisodeProgress.resumeAt]).
      */
     private fun restoreEpisodePosition(episodeId: String) {
         scope.launch(Dispatchers.IO + SilentHandler) {
@@ -3555,10 +3556,10 @@ class MusicService :
                 ((database.getDuration(episodeId) ?: 0) * 1000L).takeIf { it > 0 }
                     ?: swap?.feedDurationMs?.takeIf { swap.translate && it > 0 }
                     ?: 0L
-            val mark = EpisodeMarks.state(episodeId)
+            val mark = EpisodeMarks.get(episodeId)
             val youtubePercent =
                 EpisodeResumeHints.youtubePercent(episodeId)?.takeIf {
-                    it > 0 && !(mark == EpisodeMarks.State.KEPT && EpisodeProgress.isPlayed(it))
+                    it > 0 && !(mark?.state == EpisodeMarks.State.KEPT && EpisodeProgress.isPlayed(it))
                 }
             if (savedPosition == null && youtubePercent == null) return@launch
             withContext(Dispatchers.Main) {
@@ -3573,22 +3574,17 @@ class MusicService :
                     durationMs = playerFeedDuration()
                 }
                 if (player.currentMediaItem?.mediaId != episodeId) return@withContext
-                val merged = EpisodeProgress.percent(youtubePercent, savedPosition, durationMs?.let { (it / 1000).toInt() }, mark, EpisodeResumeHints.isOnYouTube(episodeId))
-                if (EpisodeProgress.isPlayed(merged) || (savedPosition != null && durationMs != null && savedPosition >= durationMs - 5_000L)) {
-                    Timber.tag(TAG).d("Episode $episodeId already played ($merged%); playing from the start")
+                val target = EpisodeProgress.resumeAt(youtubePercent, savedPosition, durationMs, mark, EpisodeResumeHints.isOnYouTube(episodeId))
+                if (target == null) {
+                    Timber.tag(TAG).d("Episode $episodeId was played, or has no saved place (local=${savedPosition}ms, youtube=$youtubePercent%, mark=${mark?.state}); playing from the start")
                     return@withContext
                 }
-                val youtubeMs =
-                    if (youtubePercent != null && !EpisodeProgress.isPlayed(youtubePercent) && durationMs != null) durationMs * youtubePercent / 100 else 0L
-                val target = maxOf(savedPosition ?: 0L, youtubeMs)
-                if (target > 0) {
-                    val seekTo = swap?.toUpload(target) ?: target
-                    player.seekTo(seekTo)
-                    Timber.tag(TAG).d(
-                        "Restored episode position: $episodeId to ${target}ms (local=${savedPosition}ms, youtube=$youtubePercent% of ${durationMs}ms)" +
-                            (swap?.let { " = ${seekTo}ms of ad-free upload ${it.videoId}" } ?: ""),
-                    )
-                }
+                val seekTo = swap?.toUpload(target) ?: target
+                player.seekTo(seekTo)
+                Timber.tag(TAG).d(
+                    "Restored episode position: $episodeId to ${target}ms (local=${savedPosition}ms, youtube=$youtubePercent% of ${durationMs}ms)" +
+                        (swap?.let { " = ${seekTo}ms of ad-free upload ${it.videoId}" } ?: ""),
+                )
             }
         }
     }

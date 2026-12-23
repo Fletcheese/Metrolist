@@ -944,14 +944,17 @@ class QueueBoard @Inject constructor(
 
     /**
      * Episodes just started or queued on purpose: any that count as played are kept until they
-     * finish again, from the top. Returns those.
+     * finish again, from the top, or from the place saved here if only YouTube says they were
+     * played ([EpisodeProgress.keepsPlace]). Returns those.
      */
     suspend fun keepPlayed(episodeIds: Collection<String>): Set<String> = withContext(Dispatchers.IO) {
         val played = playedEpisodes(episodeIds, allEpisodes = true).keys
+        val rows = played.chunked(QUERY_IDS).flatMap { databaseDao.episodePositions(it).first() }.associateBy { it.id }
         played.forEach {
+            val keepsPlace = EpisodeProgress.keepsPlace(rows[it]?.playbackPosition, rows[it]?.duration, EpisodeMarks.finishedInApp(it))
             EpisodeMarks.set(it, EpisodeMarks.State.KEPT)
-            databaseDao.updatePlaybackPosition(it, null)
-            Timber.tag(PLAYED_TAG).i("Keeping $it: started or queued again after it was played")
+            if (!keepsPlace) databaseDao.updatePlaybackPosition(it, null)
+            Timber.tag(PLAYED_TAG).i("Keeping $it: started or queued again after it was played${if (keepsPlace) ", at ${rows[it]?.playbackPosition} ms" else ""}")
         }
         played
     }

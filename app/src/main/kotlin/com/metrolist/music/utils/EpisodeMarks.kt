@@ -68,9 +68,17 @@ object EpisodeMarks {
     /**
      * @param video set when it is played only because YouTube's mark on this video is new: the
      * episode's own id, or its video version's ([YouTubeMarks]).
+     * @param rules for a mark with [video], the [YouTubeMarks.RULES] it was made under. The first
+     * build to make them did not say, and an older build passing one on leaves it out.
      */
     @Serializable
-    data class Mark(val state: State, val at: Long, val video: String? = null)
+    data class Mark(val state: State, val at: Long, val video: String? = null, val rules: Int = 0) {
+        /**
+         * Finished on YouTube's word alone, by rules since found wanting: two of YouTube's lists that
+         * disagreed counted as a watch. A finish or "Mark watched" in the app never has a [video].
+         */
+        val unproven get() = state == State.FINISHED && video != null && rules < YouTubeMarks.RULES
+    }
 
     /** Past this many, the oldest marks are dropped. */
     private const val MAX_MARKS = 2_000
@@ -87,12 +95,23 @@ object EpisodeMarks {
     /** Goes up when any mark changes, so lists follow. */
     val version: StateFlow<Int> = _version.asStateFlow()
 
-    /** Loads the marks kept in [path] and keeps later ones there. Call once storage is unlocked. */
+    /** The [Mark.unproven] marks [attach] took away. */
+    @Volatile var dropped: Map<String, Mark> = emptyMap()
+        private set
+
+    /**
+     * Loads the marks kept in [path] and keeps later ones there. Call once storage is unlocked.
+     * [Mark.unproven] ones are taken away, as if never made: a newer mark in their place could win
+     * over a real finish on another device.
+     */
     fun attach(path: File) {
         synchronized(lock) {
             val opened = JsonFile(path, MapSerializer(String.serializer(), Mark.serializer()))
             file = opened
-            marks = opened.read().orEmpty()
+            val stored = opened.read().orEmpty()
+            dropped = stored.filterValues { it.unproven }
+            marks = stored
+            if (dropped.isNotEmpty()) store(stored - dropped.keys)
         }
         _version.update { it + 1 }
     }
@@ -115,16 +134,16 @@ object EpisodeMarks {
         synchronized(lock) {
             before = marks[episodeId]
             // Always newer than what it replaces, or another device would keep the replaced one.
-            store(marks + (episodeId to Mark(state, maxOf(at, (before?.at ?: 0L) + 1), video)))
+            store(marks + (episodeId to Mark(state, maxOf(at, (before?.at ?: 0L) + 1), video, if (video != null) YouTubeMarks.RULES else 0)))
         }
         _version.update { it + 1 }
         return before
     }
 
-    /** Takes another device's marks where they are newer. True if any was. */
+    /** Takes another device's marks where they are newer, but not [Mark.unproven] ones. True if any was. */
     fun merge(theirs: Map<String, Mark>): Boolean {
         synchronized(lock) {
-            val newer = theirs.filter { (id, mark) -> mark.at > (marks[id]?.at ?: 0L) }
+            val newer = theirs.filter { (id, mark) -> !mark.unproven && mark.at > (marks[id]?.at ?: 0L) }
             if (newer.isEmpty()) return false
             store(marks + newer)
         }
@@ -171,6 +190,7 @@ object EpisodeMarks {
         synchronized(lock) {
             file = null
             marks = emptyMap()
+            dropped = emptyMap()
         }
         _version.update { it + 1 }
     }

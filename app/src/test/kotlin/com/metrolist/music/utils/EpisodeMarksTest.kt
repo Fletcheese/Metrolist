@@ -96,4 +96,60 @@ class EpisodeMarksTest {
         assertEquals(0, percent("""{"musicPlaybackProgressRenderer":{"playbackProgressPercentage":0,$played}}"""))
         assertEquals(100, percent("""{"musicPlaybackProgressRenderer":{"playbackProgressPercentage":100,$played}}"""))
     }
+
+    // --- marks the first build with the watched sync made from two lists that disagreed ---
+
+    @Test
+    fun `a mark made only on YouTube's word by the first build goes at the first start, his own stay`() {
+        val file = folder.root.resolve("marks.json")
+        file.writeText(
+            """{"false":{"state":"FINISHED","at":100,"video":"false"},"video":{"state":"FINISHED","at":100,"video":"upload"},""" +
+                """"finished":{"state":"FINISHED","at":100},"again":{"state":"KEPT","at":100},"undone":{"state":"OPEN","at":100}}""",
+        )
+        EpisodeMarks.attach(file)
+        assertEquals(setOf("false", "video"), EpisodeMarks.dropped.keys)
+        assertNull(EpisodeMarks.get("false"))
+        assertNull(EpisodeMarks.get("video"))
+        assertEquals(listOf(State.FINISHED, State.KEPT, State.OPEN), listOf("finished", "again", "undone").map { EpisodeMarks.state(it) })
+        assertTrue(EpisodeMarks.finishedInApp("finished"))
+        // One made under the rules of now stays through the next start, and the file has no trace of the others.
+        EpisodeMarks.set("new", State.FINISHED, at = 200L, video = "new")
+        EpisodeMarks.awaitWrites()
+        EpisodeMarks.reset()
+        EpisodeMarks.attach(file)
+        assertTrue(EpisodeMarks.dropped.isEmpty())
+        assertNull(EpisodeMarks.get("false"))
+        assertEquals("new", EpisodeMarks.get("new")!!.video)
+        assertEquals(State.FINISHED, EpisodeMarks.state("finished"))
+    }
+
+    @Test
+    fun `such a mark does not come back from another device`() {
+        assertFalse(EpisodeMarks.merge(mapOf("a" to Mark(State.FINISHED, 500L, video = "a"))))
+        assertNull(EpisodeMarks.get("a"))
+        // A finish in the app does, and so does one made under the rules of now.
+        assertTrue(EpisodeMarks.merge(mapOf("a" to Mark(State.FINISHED, 90L), "b" to Mark(State.FINISHED, 90L, "b", YouTubeMarks.RULES))))
+        assertTrue(EpisodeMarks.finishedInApp("a"))
+        assertEquals(State.FINISHED, EpisodeMarks.state("b"))
+    }
+
+    // --- where an episode starts ---
+
+    @Test
+    fun `an episode only YouTube calls finished starts at the place saved here`() {
+        fun resume(mark: Mark?, youtube: Int? = 100, savedMs: Long? = 900_000L, durationMs: Long? = 3_600_000L, onYouTube: Boolean = false) =
+            EpisodeProgress.resumeAt(youtube, savedMs, durationMs, mark, onYouTube)
+        val falseMark = Mark(State.FINISHED, 1L, "a")
+        for (onYouTube in listOf(true, false)) for (duration in listOf(3_600_000L, null)) for (mark in listOf(falseMark, null, Mark(State.KEPT, 1L), Mark(State.OPEN, 1L))) {
+            assertEquals("$mark $onYouTube $duration", 900_000L, resume(mark, durationMs = duration, onYouTube = onYouTube))
+        }
+        // Finished or marked watched here, or at its end here: from the top.
+        assertNull(resume(Mark(State.FINISHED, 1L)))
+        assertNull(resume(falseMark, savedMs = 3_598_000L))
+        // Nothing saved here: from the top if it was played, else as far as YouTube has it.
+        assertNull(resume(falseMark, savedMs = null))
+        assertNull(resume(null, savedMs = null))
+        assertEquals(1_800_000L, resume(null, youtube = 50, savedMs = null))
+        assertEquals(1_800_000L, resume(null, youtube = 50))
+    }
 }

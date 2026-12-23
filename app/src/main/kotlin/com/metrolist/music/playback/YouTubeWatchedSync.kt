@@ -60,6 +60,9 @@ class YouTubeWatchedSync @Inject constructor(
 
     @Volatile private var historyReadAt = 0L
 
+    /** Tests move it on, since YouTube's answers only count hours apart. */
+    internal var clock: () -> Long = System::currentTimeMillis
+
     /** Episodes of the matched shows seen in a list; those not in a queue or the library are nowhere else. */
     private val listed = ConcurrentHashMap<String, MediaMetadata>()
 
@@ -87,9 +90,10 @@ class YouTubeWatchedSync @Inject constructor(
         episodes: List<SongItem>,
     ) {
         val playing = playing()
+        val source = if (show != null) YouTubeMarks.Source.SHOW_PAGE else YouTubeMarks.Source.NEW_EPISODES
         val rows = episodes.map { YouTubeMarks.Row(it.id, it.playbackProgressPercent, show ?: it.album?.id) }
-        if (!YouTubeMarks.observeEpisodes(account, rows, signedIn, playing)) {
-            if (rows.isNotEmpty()) Timber.tag(TAG).i("Not going by YouTube's progress for ${rows.size} episodes: signedIn=$signedIn")
+        if (!YouTubeMarks.observeEpisodes(account, source, rows, signedIn, playing, clock())) {
+            if (rows.isNotEmpty()) Timber.tag(TAG).i("Not going by YouTube's progress for ${rows.size} episodes in ${source.label}: signedIn=$signedIn")
             return
         }
         episodes.forEach { episode ->
@@ -97,12 +101,12 @@ class YouTubeWatchedSync @Inject constructor(
             val mark = EpisodeMarks.get(episode.id)
             val seen = YouTubeMarks.reading(account, episode.id)
             if (YouTubeMarks.counts(seen, mark)) {
-                if (episode.id != playing) finished(episode.id, episode.id, seen!!, episode.title)
+                if (episode.id != playing) finished(account, episode.id, episode.id, seen!!, episode.title)
             } else if (seen?.seen == YouTubeMarks.Seen.UNPLAYED && !EpisodeProgress.isPlayed(percent) &&
                 mark?.state == EpisodeMarks.State.FINISHED && mark.video == episode.id
             ) {
                 // It counted only because YouTube said so, and YouTube no longer does.
-                Timber.tag(TAG).i("YouTube no longer shows ${episode.id} as played")
+                Timber.tag(TAG).i("YouTube no longer shows ${episode.id} as played: ${YouTubeMarks.describe(account, episode.id)}")
                 EpisodeMarks.set(episode.id, EpisodeMarks.State.OPEN)
             }
         }
@@ -131,17 +135,18 @@ class YouTubeWatchedSync @Inject constructor(
         for (episode in episodes) {
             val upload = WatchHistory.uploadFor(episode, uploads, known[episode.id]) ?: continue
             val seen = YouTubeMarks.reading(account, upload)
-            if (episode.id != playing && YouTubeMarks.counts(seen, EpisodeMarks.get(episode.id))) finished(episode.id, upload, seen!!, episode.title)
+            if (episode.id != playing && YouTubeMarks.counts(seen, EpisodeMarks.get(episode.id))) finished(account, episode.id, upload, seen!!, episode.title)
         }
     }
 
     private fun finished(
+        account: String,
         episodeId: String,
         videoId: String,
         seen: YouTubeMarks.Reading,
         title: String,
     ) {
-        Timber.tag(TAG).i("Watched on YouTube${if (videoId != episodeId) " as the video $videoId" else ""}: $episodeId \"$title\"")
+        Timber.tag(TAG).i("Watched on YouTube${if (videoId != episodeId) " as the video $videoId" else ""}: $episodeId \"$title\". ${YouTubeMarks.describe(account, videoId)}")
         // Dated when it was last known not to be played, so a listen begun since on another device stands.
         EpisodeMarks.set(episodeId, EpisodeMarks.State.FINISHED, at = seen.after, video = videoId)
     }

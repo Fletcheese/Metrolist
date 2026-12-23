@@ -15,6 +15,7 @@ import com.metrolist.music.playback.YouTubeWatchedSync
 import com.metrolist.music.playback.checkQueuedEpisodesOnYouTube
 import com.metrolist.music.playback.queue.QueueBoard
 import com.metrolist.music.playback.youTubeAccountKey
+import com.metrolist.music.utils.EpisodeMarks
 import com.metrolist.music.utils.YouTubeMarks
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -59,11 +60,16 @@ class PlayedEpisodesDebugReceiver : BroadcastReceiver() {
                 Log.i(TAG, "signedIn=${YouTube.cookie != null}, $lists YouTube lists read; first clear-out ${if (queueBoard.sweepReleased()) "released" else "HELD, nothing goes until released"}")
                 youTubeWatchedSync.readHistory()
                 Log.i(TAG, "watch history: ${youTubeWatchedSync.lastHistory}")
-                youTubeAccountKey()?.let { YouTubeMarks.ledger(it) }?.let { ledger ->
+                EpisodeMarks.dropped.forEach { (id, mark) -> Log.i(TAG, "taken away at this start: $id, finished only by YouTube's word (video ${mark.video}) in an older build") }
+                youTubeAccountKey()?.let { account ->
+                    val ledger = YouTubeMarks.ledger(account)
                     val seen = ledger.readings.values.groupingBy { it.seen }.eachCount()
                     Log.i(TAG, "YouTube's marks: $seen in ${ledger.shows.size} show(s); OLD ones were there first and do not count by themselves")
                     ledger.readings.filterValues { it.seen == YouTubeMarks.Seen.NEW }.forEach { (id, reading) ->
-                        Log.i(TAG, "  new: $id ${ledger.uploads[id]?.let { "(video \"${it.title}\") " }.orEmpty()}seen ${java.util.Date(reading.at)}, not there ${java.util.Date(reading.after)}")
+                        Log.i(TAG, "  new: $id ${ledger.uploads[id]?.let { "(video \"${it.title}\") " }.orEmpty()}seen ${java.util.Date(reading.at)}, not there ${java.util.Date(reading.after)}; ${YouTubeMarks.describe(account, id)}")
+                    }
+                    YouTubeMarks.disputed(account).forEach { id ->
+                        Log.i(TAG, "  YouTube disagrees with itself: $id counts as ${ledger.readings[id]?.seen}; ${YouTubeMarks.describe(account, id)}")
                     }
                 }
                 val played = queueBoard.playedInQueues()
