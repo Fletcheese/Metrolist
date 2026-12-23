@@ -68,6 +68,7 @@ import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.playback.ExoDownloadService
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.playback.queues.YouTubeAlbumRadio
 import com.metrolist.music.ui.component.ListDialog
@@ -302,11 +303,14 @@ fun YouTubeAlbumMenu(
                                     if (loaded != null) {
                                         // As Play on the album page.
                                         loaded.album.playlistId?.let(playerConnection.service::getAutomix)
-                                        playerConnection.playQueue(LocalAlbumRadio(loaded))
+                                        playerConnection.playPlaylist(PlaylistLink.of(loaded.album), LocalAlbumRadio(loaded))
                                     } else if (albumItem.playlistId.isNotBlank()) {
                                         // FletchTunes (row 235): the radio loads the album by its
                                         // playlist id, so a stub row's missing songs don't matter.
-                                        playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
+                                        playerConnection.playPlaylist(
+                                            PlaylistLink.album(albumItem.id, albumItem.playlistId, albumItem.title),
+                                            YouTubeAlbumRadio(albumItem.playlistId),
+                                        )
                                     }
                                 },
                             ),
@@ -324,7 +328,11 @@ fun YouTubeAlbumMenu(
                                 onClick = {
                                     onDismiss()
                                     if (albumItem.playlistId.isNotBlank()) {
-                                        playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId), newBoardQueue = true, shuffle = true)
+                                        playerConnection.playPlaylist(
+                                            PlaylistLink.album(albumItem.id, albumItem.playlistId, albumItem.title),
+                                            YouTubeAlbumRadio(albumItem.playlistId),
+                                            shuffle = true,
+                                        )
                                     }
                                 },
                             ),

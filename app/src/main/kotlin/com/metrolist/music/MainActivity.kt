@@ -186,6 +186,8 @@ import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.playback.VoiceQuery
 import com.metrolist.music.playback.queue.PlaylistLink
+import com.metrolist.music.playback.queue.isAlbumList
+import com.metrolist.music.playback.queues.YouTubeAlbumRadio
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.ui.component.AccountSettingsDialog
 import com.metrolist.music.ui.component.AppNavigationBar
@@ -1740,6 +1742,29 @@ class MainActivity : FragmentActivity() {
         navController.navigate(targetRoute.route)
     }
 
+    /**
+     * A song ([videoId]) or the whole of an album from a shared link that names the album's song list
+     * plays in the album's queue, as on its page. False, with nothing done, if the list is not an
+     * album's, or its album cannot be found or does not have the song.
+     */
+    private suspend fun playSharedAlbum(
+        listId: String?,
+        videoId: String?,
+    ): Boolean {
+        if (listId == null || !isAlbumList(listId)) return false
+        val songs = YouTube.albumSongs(listId).onFailure { reportException(it) }.getOrNull().orEmpty()
+        val album = songs.firstNotNullOfOrNull { it.album } ?: return false
+        if (videoId != null && songs.none { it.id == videoId }) return false
+        withContext(Dispatchers.Main) {
+            playerConnection?.playPlaylist(
+                PlaylistLink.album(album.id, listId, album.name),
+                YouTubeAlbumRadio(listId, startSongId = videoId),
+                atSong = videoId != null,
+            )
+        }
+        return true
+    }
+
     private fun handleDeepLinkIntent(
         intent: Intent,
         navController: NavHostController,
@@ -1815,6 +1840,7 @@ class MainActivity : FragmentActivity() {
 
                 if (videoId != null) {
                     coroutineScope.launch(Dispatchers.IO) {
+                        if (playSharedAlbum(playlistId, videoId)) return@launch
                         YouTube
                             .queue(listOf(videoId), playlistId)
                             .onSuccess { queue ->
@@ -1834,6 +1860,7 @@ class MainActivity : FragmentActivity() {
                     }
                 } else if (playlistId != null) {
                     coroutineScope.launch(Dispatchers.IO) {
+                        if (playSharedAlbum(playlistId, null)) return@launch
                         YouTube
                             .queue(null, playlistId)
                             .onSuccess { queue ->

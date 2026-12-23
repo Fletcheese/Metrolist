@@ -462,7 +462,8 @@ class QueueBoard @Inject constructor(
     ): QueueEntity? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val queue = chooseLinkedQueue(queueDao.allQueuesOnce(), link, handArchived.get(), titleIsUnique) { candidate ->
-                songsAreFromPlaylist(queueDao.getSongMapsOnce(candidate.id).map { it.songId }, playlistSongs())
+                val songs = queueDao.getSongMapsOnce(candidate.id).map { it.songId }
+                if (link.albumId != null) songsAreTheAlbums(songs, playlistSongs()) else songsAreFromPlaylist(songs, playlistSongs())
             } ?: return@withLock null
             if (queue.sourceKey == link.key) return@withLock queue
             Timber.d("Playlist link: queue ${queue.id} was ${queue.sourceKey}, now ${link.key}")

@@ -115,6 +115,15 @@ class PlaylistLinkTest {
         assertFalse(songsAreFromPlaylist(listOf("a"), emptyList()))
     }
 
+    @Test
+    fun anAlbumMatchNeedsEveryOneOfItsSongsFirst() {
+        assertTrue(songsAreTheAlbums(listOf("b", "a"), listOf("a", "b")))
+        assertTrue(songsAreTheAlbums(listOf("a", "b", "radio"), listOf("a", "b")))
+        assertFalse(songsAreTheAlbums(listOf("a", "radio", "b"), listOf("a", "b")))
+        assertFalse(songsAreTheAlbums(listOf("a"), listOf("a", "b")))
+        assertFalse(songsAreTheAlbums(listOf("a"), emptyList()))
+    }
+
     // --- Songs added to the playlist ---
 
     @Test
