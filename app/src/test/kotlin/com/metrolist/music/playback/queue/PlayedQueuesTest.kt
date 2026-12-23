@@ -6,7 +6,9 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.queue.sync.ContentDecision
 import com.metrolist.music.playback.queue.sync.RemoteQueue
+import com.metrolist.music.playback.queue.sync.decideContent
 import com.metrolist.music.playback.queue.sync.hash
 import com.metrolist.music.utils.EpisodeMarks
 import com.metrolist.music.utils.EpisodeProgress
@@ -70,7 +72,7 @@ class PlayedQueuesTest {
         phone = Device("phone")
         tablet = Device("tablet")
         phone.board.releaseSweep()
-        tablet.board.releaseSweep()
+        // The tablet's own sweep stays held: marks are shared here, so it would race what sync does.
     }
 
     @After
@@ -262,6 +264,21 @@ class PlayedQueuesTest {
         assertTrue(tablet.board.applyRemote(remote.copy(playbackAt = 0L)))
         assertEquals(listOf("y1b", "y1c"), tablet.board.songIds(id))
         assertEquals(listOf(1, "y1c", 42_000L), tablet.queue(id).let { listOf(it.currentIndex, it.currentSongId, it.positionMs) })
+    }
+
+    @Test
+    fun `both devices removing it by themselves end up with the same queue`() = runBlocking {
+        val id = shared("y8a", "y8b")
+        finish("y8a")
+        board.sweepPlayed("test")
+        tablet.board.releaseSweep()
+        tablet.board.sweepPlayed("test")
+        assertEquals(listOf("y8b"), tablet.board.songIds(id))
+        // So the sync adopts the other's revision, with nothing to settle.
+        val remote = sent(phone, id, 2)
+        assertEquals(remote.content!!.hash(), tablet.board.localContentHash(id))
+        val decision = decideContent(tablet.board.localContentHash(id), tablet.board.syncState(id), remote)
+        assertTrue(decision is ContentDecision.Adopt)
     }
 
     @Test
