@@ -95,6 +95,10 @@ fun isPlaylistKey(sourceKey: String?): Boolean =
 /** True if [sourceKey] names an album by id. */
 fun isAlbumKey(sourceKey: String?): Boolean = sourceKey != null && sourceKey.startsWith(ALBUM_PREFIX)
 
+/** The YouTube album id in an "album:" key. */
+fun albumIdOf(sourceKey: String): String? =
+    sourceKey.takeIf { it.startsWith(ALBUM_PREFIX) }?.removePrefix(ALBUM_PREFIX)?.takeIf { it.isNotBlank() }
+
 /** True if the playlist [id] of a link is an album's song list. */
 fun isAlbumList(id: String?): Boolean = id?.trim()?.removePrefix("VL")?.startsWith("OLAK5uy_") == true
 

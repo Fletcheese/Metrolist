@@ -231,6 +231,7 @@ import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.playback.queues.filterExplicit
 import com.metrolist.music.playback.queues.filterVideoSongs
+import com.metrolist.music.playback.queues.suggestionsAfter
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
@@ -825,7 +826,7 @@ class MusicService :
     private val startedSuggestions = mutableListOf<String>()
     private val chosenSongs = mutableSetOf<String>()
 
-    // The queue whose continuation pages feed the Autoplay list (a single-song radio).
+    // What feeds the Autoplay list: a single-song radio, or what follows the album being played.
     private var autoplaySource: Queue? = null
     private var autoplayLoadingMore = false
 
@@ -2476,7 +2477,15 @@ class MusicService :
 
             // Radio, related and automix songs that came with the source go to Autoplay, never
             // into the queue (FletchTunes).
-            if (!restoringQueue) adoptSuggestions(queue, initialStatus.suggestions)
+            // A saved album queue is loaded as a plain list, so what follows the album comes from
+            // its key, whichever way it was opened. A cold start keeps its saved Autoplay list and
+            // only tops it up from there.
+            val suggestionsKey = boardSourceKey ?: queue.queueSourceKey
+            if (restoringQueue) {
+                autoplaySource = suggestionsAfter(queue, suggestionsKey)
+            } else {
+                adoptSuggestions(queue, initialStatus.suggestions, suggestionsKey)
+            }
 
             // Parallel queues: starting (or restarting) a source creates/reuses its own queue
             // rather than silently replacing whatever board entry was active before, per
@@ -2543,10 +2552,12 @@ class MusicService :
 
     /**
      * Puts a source's suggestions in the Autoplay list and, when the source's further pages are
-     * suggestions too, lets maybeLoadMoreAutoplay() page through it. Must run on the main thread.
+     * suggestions too, lets maybeLoadMoreAutoplay() page through it. [sourceKey]: what the queue is
+     * saved under, for an album whose songs did not come from its radio (see [suggestionsAfter]).
+     * Must run on the main thread.
      */
-    private fun adoptSuggestions(queue: Queue, suggestions: List<MediaItem>) {
-        if (queue.nextPagesAreSuggestions()) autoplaySource = queue
+    private fun adoptSuggestions(queue: Queue, suggestions: List<MediaItem>, sourceKey: String? = null) {
+        suggestionsAfter(queue, sourceKey)?.let { autoplaySource = it }
         if (suggestions.isNotEmpty()) {
             val inPlayer = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
             // Distinct ids: the Queue sheet keys the Autoplay rows by mediaId.
@@ -2659,7 +2670,7 @@ class MusicService :
         if (player.mediaItemCount != request.size || player.getMediaItemAt(0).mediaId != request.firstMediaId) return
         pendingSessionQueue = null
         if (request.shuffle) enableShuffleWithOrder(null)
-        adoptSuggestions(request.queue, request.suggestions)
+        adoptSuggestions(request.queue, request.suggestions, request.queue.queueSourceKey)
         val items = (0 until player.mediaItemCount).mapNotNull { player.getMediaItemAt(it).metadata }
         if (items.isEmpty()) return
         val startIndex = player.currentMediaItemIndex
@@ -2968,6 +2979,8 @@ class MusicService :
                 }
             } finally {
                 autoplayLoadingMore = false
+                // Another queue was started meanwhile, and its own first page had to wait.
+                if (autoplaySource !== source) maybeLoadMoreAutoplay()
             }
         }
     }
@@ -5942,7 +5955,7 @@ class MusicService :
             if (activeQueueBoardId == queue.id && player.mediaItemCount > 0 && !(casting && tapped != null)) {
                 resumeLoadedQueue(queue.id, source, shuffle, tapped, keepShuffle, ownSongs)
             } else {
-                loadLinkedQueue(queue, source, shuffle, tapped, keepShuffle, ownSongs)
+                loadLinkedQueue(queue, shuffle, tapped, keepShuffle, ownSongs)
             }
         if (!resumed) return false
         Timber.tag(TAG).d("Playlist link: ${link.key} carries on in queue ${queue.id} (shuffle=$shuffle, tapped=${tapped?.mediaId})")
@@ -6053,7 +6066,6 @@ class MusicService :
     /** [resumeLinkedPlaylist] for a queue that is not in the player, archived by the weekly sweep perhaps. */
     private suspend fun loadLinkedQueue(
         queue: com.metrolist.music.db.entities.QueueEntity,
-        source: Queue,
         shuffle: Boolean,
         tapped: MediaItem?,
         keepShuffle: Boolean,
@@ -6102,7 +6114,6 @@ class MusicService :
             resumeBoardQueueId = queue.id,
             shuffle = shuffle,
         )
-        if (restart != null) followWithSuggestionsOf(source)
         return true
     }
 
