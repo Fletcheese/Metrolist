@@ -77,6 +77,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.ui.component.AlbumListItem
@@ -319,7 +320,7 @@ fun AlbumMenu(
                                     // As Play on the album page.
                                     albumWithSongs?.takeIf { it.songs.isNotEmpty() }?.let {
                                         it.album.playlistId?.let(playerConnection.service::getAutomix)
-                                        playerConnection.playQueue(LocalAlbumRadio(it))
+                                        playerConnection.playPlaylist(PlaylistLink.of(it.album), LocalAlbumRadio(it))
                                     }
                                 },
                             ),
@@ -340,12 +341,12 @@ fun AlbumMenu(
                                         album.album.playlistId?.let { playlistId ->
                                             playerConnection.service.getAutomix(playlistId)
                                         }
-                                        playerConnection.playQueue(
+                                        playerConnection.playPlaylist(
+                                            PlaylistLink.of(album.album),
                                             ListQueue(
                                                 title = album.album.title,
                                                 items = songs.map(Song::toMediaItem),
                                             ),
-                                            newBoardQueue = true,
                                             shuffle = true,
                                         )
                                     }

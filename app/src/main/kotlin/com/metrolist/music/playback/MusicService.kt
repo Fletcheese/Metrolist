@@ -217,6 +217,7 @@ import com.metrolist.music.playback.queue.SingleSongs
 import com.metrolist.music.playback.queue.alarmIsSilent
 import com.metrolist.music.playback.queue.alarmSongChoices
 import com.metrolist.music.playback.queue.WatchedUndo
+import com.metrolist.music.playback.queue.isAlbumKey
 import com.metrolist.music.playback.queue.isPlaylistKey
 import com.metrolist.music.playback.queue.planAlarmStart
 import com.metrolist.music.playback.queue.planLinkedStart
@@ -2645,8 +2646,8 @@ class MusicService :
         if (items.isEmpty()) return
         val startIndex = player.currentMediaItemIndex
         val shuffled = player.shuffleModeEnabled
-        // A playlist keeps its one queue however it is started (row 260); an artist does not.
-        val sourceKey = request.queue.queueSourceKey?.takeIf { !request.shuffle || isPlaylistKey(it) }
+        // A playlist or album keeps its one queue however it is started (row 260); an artist does not.
+        val sourceKey = request.queue.queueSourceKey?.takeIf { !request.shuffle || isPlaylistKey(it) || isAlbumKey(it) }
         applicationScope.launch(Dispatchers.IO) {
             runCatching {
                 queueBoard.startQueue(
@@ -5851,7 +5852,7 @@ class MusicService :
     // ---- Playlist links (row 260, see queue/PlaylistLink.kt) ---------------------------------
 
     /**
-     * Play or Shuffle on a playlist, or ([atSong]) a tap on one of its songs, the one [queue] starts
+     * Play or Shuffle on a playlist or album, or ([atSong]) a tap on one of its songs, the one [queue] starts
      * at. If the playlist has a queue, that queue carries on ([resumeLinkedPlaylist]) and
      * [onResumed] runs; if not, [queue] starts and becomes the playlist's queue. Main thread.
      */
@@ -5913,6 +5914,7 @@ class MusicService :
             }
         if (!resumed) return false
         Timber.tag(TAG).d("Playlist link: ${link.key} carries on in queue ${queue.id} (shuffle=$shuffle, tapped=${tapped?.mediaId})")
+        if (link.albumId != null) return true
         playlistChecks.trySend(Unit)
         scope.launch(SilentHandler) { catchUpUnwatchedPlaylist(queue.id, link, sourceItems) }
         return true

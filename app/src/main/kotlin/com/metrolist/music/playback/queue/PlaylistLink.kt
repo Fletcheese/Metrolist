@@ -5,12 +5,14 @@
 
 package com.metrolist.music.playback.queue
 
+import com.metrolist.music.db.entities.AlbumEntity
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.QueueEntity
 
 /*
  * FletchTunes (row 260): the link between a playlist and its queue. Play and Shuffle on a playlist
  * go back to its queue where it was, and a song added to the playlist goes on the end of its queue.
+ * An album keeps its queue the same way, except that its songs are never added to or watched.
  *
  * Pure rules, unit-tested on their own (PlaylistLinkTest). QueueBoard and PlaylistQueues apply
  * them to the database, MusicService to the player.
@@ -20,6 +22,7 @@ private const val LOCAL_PREFIX = "playlist:"
 private const val ONLINE_PREFIX = "yt_playlist:"
 private const val WATCH_PREFIX = "yt_watch:"
 private const val TITLE_PREFIX = "list:"
+private const val ALBUM_PREFIX = "album:"
 
 const val UPLOADED_PLAYLIST_ID = "LP_UPLOADED"
 
@@ -28,9 +31,17 @@ const val UPLOADED_PLAYLIST_ID = "LP_UPLOADED"
  * its YouTube id, whichever are known. A playlist that is on YouTube is keyed by its YouTube id, so
  * its library page, its online page, the car and the other devices all find the same queue (a
  * library row's own id is random per device); any other is keyed by its library id. Never by title.
+ *
+ * An album ([albumId]) is keyed by its YouTube album id, which is also its id in the library. Its
+ * [browseId] is the id of its song list ("OLAK5uy_"), if known.
  */
-data class PlaylistLink(val localId: String?, val browseId: String?, val title: String?) {
-    val key: String = if (browseId != null) ONLINE_PREFIX + browseId else LOCAL_PREFIX + localId
+data class PlaylistLink(val localId: String?, val browseId: String?, val title: String?, val albumId: String? = null) {
+    val key: String =
+        when {
+            albumId != null -> ALBUM_PREFIX + albumId
+            browseId != null -> ONLINE_PREFIX + browseId
+            else -> LOCAL_PREFIX + localId
+        }
 
     /** Every key this playlist's queue may have been saved under, [key] included. */
     val keys: Set<String> =
@@ -38,7 +49,7 @@ data class PlaylistLink(val localId: String?, val browseId: String?, val title: 
             add(key)
             if (localId != null) add(LOCAL_PREFIX + localId)
             if (browseId != null) {
-                add(ONLINE_PREFIX + "VL" + browseId)
+                if (albumId == null) add(ONLINE_PREFIX + "VL" + browseId)
                 add(WATCH_PREFIX + browseId)
             }
         }
@@ -51,8 +62,14 @@ data class PlaylistLink(val localId: String?, val browseId: String?, val title: 
         /** Null for what is not a fixed playlist (a mix or radio, a podcast feed): those start as they always have. */
         fun online(id: String?, title: String?): PlaylistLink? = linkableBrowseId(id)?.let { PlaylistLink(null, it, title) }
 
-        /** A list in a shared link. An album's list ("OLAK5uy_") is not a playlist: it starts as it always has. */
-        fun shared(id: String?): PlaylistLink? = online(id, null)?.takeUnless { it.browseId!!.startsWith("OLAK5uy_") }
+        /** A list in a shared link. An album's list is not a playlist: its album has to be looked up for [album]. */
+        fun shared(id: String?): PlaylistLink? = online(id, null)?.takeUnless { isAlbumList(id) }
+
+        fun of(row: AlbumEntity) = album(row.id, row.playlistId, row.title)
+
+        /** Album [id], in the library or online. [listId]: its song list, if known. */
+        fun album(id: String, listId: String?, title: String?) =
+            PlaylistLink(null, listId?.takeIf { it.isNotBlank() }, title, albumId = id)
 
         /** The Liked, Downloaded and Uploaded lists, which have no playlist row. */
         fun auto(id: String, title: String?) = PlaylistLink(id, null, title)
@@ -74,6 +91,12 @@ fun linkableBrowseId(id: String?): String? {
 /** True if [sourceKey] names a playlist by id. */
 fun isPlaylistKey(sourceKey: String?): Boolean =
     sourceKey != null && (sourceKey.startsWith(LOCAL_PREFIX) || sourceKey.startsWith(ONLINE_PREFIX))
+
+/** True if [sourceKey] names an album by id. */
+fun isAlbumKey(sourceKey: String?): Boolean = sourceKey != null && sourceKey.startsWith(ALBUM_PREFIX)
+
+/** True if the playlist [id] of a link is an album's song list. */
+fun isAlbumList(id: String?): Boolean = id?.trim()?.removePrefix("VL")?.startsWith("OLAK5uy_") == true
 
 /** The library id in a "playlist:" key. */
 fun localIdOf(sourceKey: String): String? =
@@ -116,6 +139,16 @@ fun songsAreFromPlaylist(queueSongs: List<String>, playlistSongs: Collection<Str
     if (queueSongs.isEmpty() || playlistSongs.isEmpty()) return false
     val inPlaylist = playlistSongs.toHashSet()
     return queueSongs.count { it in inPlaylist } * 2 >= queueSongs.size
+}
+
+/**
+ * True if a queue was certainly made from an album: it starts with every one of the album's songs,
+ * in any order. Only suggestions that played after the album may follow. [albumSongs] must be the
+ * whole album.
+ */
+fun songsAreTheAlbums(queueSongs: List<String>, albumSongs: Collection<String>): Boolean {
+    val album = albumSongs.toSet()
+    return album.isNotEmpty() && queueSongs.take(album.size).toSet() == album
 }
 
 /**

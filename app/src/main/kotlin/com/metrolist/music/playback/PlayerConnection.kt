@@ -292,7 +292,7 @@ class PlayerConnection(
     }
 
     /**
-     * Row 260: Play or Shuffle on a playlist, or ([atSong]) a tap on one of its songs. Carries on
+     * Row 260: Play or Shuffle on a playlist or album, or ([atSong]) a tap on one of its songs. Carries on
      * with the playlist's queue if it has one, else starts [queue] as its queue (see
      * MusicService.playPlaylist). Play and Shuffle then open the queue they went back to, as the
      * Queues tab does. A null [link] (a mix, a podcast feed) starts [queue] as before.

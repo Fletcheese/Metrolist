@@ -10,6 +10,7 @@ import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.QueueEntity
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.utils.AlbumQueueSongs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -44,12 +45,28 @@ class PlaylistQueues @Inject constructor(
      * if the caller has them.
      */
     suspend fun find(link: PlaylistLink, sourceSongs: List<String> = emptyList()): QueueEntity? = withContext(Dispatchers.IO) {
+        if (link.albumId != null) return@withContext findAlbum(link, link.albumId)
         val others = database.playlistNames().filterNot {
             it.id == link.localId || (link.browseId != null && linkableBrowseId(it.browseId) == link.browseId)
         }
         board.linkedQueue(link, titleIsUnique = others.none { it.name == link.title }) {
             sourceSongs.ifEmpty { playlistSongs(link.key).orEmpty() }
         }
+    }
+
+    /**
+     * An album's queue: by its key, else one made before albums had keys, if this device has the
+     * whole album, nothing else in the library has its title and the queue has all its songs.
+     */
+    private suspend fun findAlbum(link: PlaylistLink, albumId: String): QueueEntity? {
+        val stored = database.albumWithSongs(albumId).first()
+        val songs = stored?.songs.orEmpty().map { it.id }
+        val title = stored?.album?.title
+        val complete = stored != null && !AlbumQueueSongs.needsFetch(stored.album.songCount, songs.size, stored.album.isLocal)
+        val certain = complete && title != null &&
+            database.albumTitleCount(title) == 1 && database.playlistNames().none { it.name == title }
+        val known = link.copy(browseId = link.browseId ?: stored?.album?.playlistId?.takeIf { it.isNotBlank() }, title = title)
+        return board.linkedQueue(known, titleIsUnique = certain) { songs }
     }
 
     /**

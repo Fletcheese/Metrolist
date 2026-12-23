@@ -121,6 +121,7 @@ import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.episodeProgressPercent
@@ -874,7 +875,7 @@ fun AlbumGridItem(
                         database.albumWithSongs(album.id).firstOrNull()
                     }
                     albumWithSongs?.let {
-                        playerConnection.playQueue(LocalAlbumRadio(it))
+                        playerConnection.playPlaylist(PlaylistLink.of(it.album), LocalAlbumRadio(it))
                     }
                 }
             }
@@ -1358,7 +1359,7 @@ fun YouTubeGridItem(
                     }
                     albumWithSongs?.let {
                         withContext(Dispatchers.Main) {
-                            playerConnection.playQueue(LocalAlbumRadio(it))
+                            playerConnection.playPlaylist(PlaylistLink.of(it.album), LocalAlbumRadio(it))
                         }
                     }
                 }

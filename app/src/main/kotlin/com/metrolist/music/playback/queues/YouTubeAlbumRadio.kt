@@ -15,6 +15,8 @@ import kotlinx.coroutines.withContext
 
 class YouTubeAlbumRadio(
     private var playlistId: String,
+    /** The song to start at; the first if the album does not have it. */
+    private val startSongId: String? = null,
 ) : Queue {
     override val preloadItem: MediaMetadata? = null
 
@@ -33,7 +35,7 @@ class YouTubeAlbumRadio(
         Queue.Status(
             title = albumSongs.first().album?.name.orEmpty(),
             items = albumSongs.map { it.toMediaItem() },
-            mediaItemIndex = 0
+            mediaItemIndex = albumSongs.indexOfFirst { it.id == startSongId }.coerceAtLeast(0)
         )
     }
 

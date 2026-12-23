@@ -87,6 +87,9 @@ interface DatabaseDao {
     @Query("SELECT IFNULL(MAX(id), 0) FROM playlist_song_map")
     fun newestPlaylistSongMapId(): Flow<Long>
 
+    @Query("SELECT COUNT(1) FROM album WHERE title = :title")
+    suspend fun albumTitleCount(title: String): Int
+
     @Query("SELECT COUNT(1) || '/' || IFNULL(MAX(likedDate), 0) FROM song WHERE liked")
     fun likedSongsVersion(): Flow<String>
 
