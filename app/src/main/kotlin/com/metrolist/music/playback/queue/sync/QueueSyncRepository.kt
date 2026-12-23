@@ -18,6 +18,7 @@ import com.metrolist.music.di.ApplicationScope
 import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queue.QueueBoard
 import com.metrolist.music.playback.queue.SingleSongs
+import com.metrolist.music.utils.EpisodeMarks
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import com.metrolist.music.utils.safeDataStoreEdit
@@ -257,6 +258,7 @@ class QueueSyncRepository @Inject constructor(
         remote: RemoteQueue?,
         device: String,
     ): Outcome {
+        remote?.content?.episodeMarks?.let { EpisodeMarks.merge(it) }
         val localHash = if (localExists) queueBoard.localContentHash(id) else null
         when (val decision = decideContent(localHash, state, remote)) {
             ContentDecision.None -> Unit
@@ -278,7 +280,8 @@ class QueueSyncRepository @Inject constructor(
             is ContentDecision.Adopt -> adopt(id, decision.remote, localHash)
             is ContentDecision.Conflict -> {
                 if (!isAutoMerge(id, state, decision.remote)) {
-                    return settleAppends(api, id, state, decision.remote, device)
+                    return settlePlayedDrops(api, id, decision.remote, device)
+                        ?: settleAppends(api, id, state, decision.remote, device)
                         ?: Outcome.Conflicted(conflictFor(id, decision.remote, state))
                 }
                 val outcome = mergeQueue(api, id, decision.remote, device)
@@ -342,7 +345,9 @@ class QueueSyncRepository @Inject constructor(
                     is ContentDecision.ApplyRemote -> if (queueBoard.applyRemote(remote)) Outcome.Done else Outcome.Deferred
                     // Podcasts and Single songs merge on the next pass rather than asking.
                     is ContentDecision.Conflict ->
-                        if (isAutoMerge(id, state, again.remote) || appendWinner(state, content, again.remote) != null) {
+                        if (isAutoMerge(id, state, again.remote) || appendWinner(state, content, again.remote) != null ||
+                            isPlayedDrops(id, state, again.remote)
+                        ) {
                             Outcome.Deferred
                         } else {
                             Outcome.Conflicted(conflictFor(id, again.remote, state))
@@ -389,6 +394,38 @@ class QueueSyncRepository @Inject constructor(
                 pushContent(api, id, force = false, device = device)
             }
         }
+    }
+
+    /** Whether [settlePlayedDrops] would settle this conflict. */
+    private suspend fun isPlayedDrops(id: String, state: QueueSyncEntity, remote: RemoteQueue): Boolean {
+        if (state.deleted || remote.deleted) return false
+        val drops = remote.content?.playedDrops
+        return (drops != null && state.syncedHash in drops.from && drops.result == remote.content.hash()) ||
+            queueBoard.onlyPlayedDrops(id) != null
+    }
+
+    /**
+     * Row 252: both devices changed the queue, but on one of them all that changed is that played
+     * episodes left it. They leave the other copy too, whose other edits stand; nothing to ask.
+     * Null if it is a real conflict.
+     */
+    private suspend fun settlePlayedDrops(api: QueueSyncApi, id: String, remote: RemoteQueue, device: String): Outcome? {
+        if (remote.deleted || remote.content == null) return null
+        when (queueBoard.takePlayedDrops(remote)) {
+            QueueBoard.DropsOutcome.LATER -> return Outcome.Deferred
+            QueueBoard.DropsOutcome.TAKEN -> {
+                Timber.tag(TAG).d("Queue $id: took out the episodes another device had played")
+                if (queueBoard.localContentHash(id) == remote.content.hash()) return Outcome.Done
+                return pushContent(api, id, force = false, device = device)
+            }
+            QueueBoard.DropsOutcome.NOT_DROPS -> Unit
+        }
+        val (ids, hash) = queueBoard.onlyPlayedDrops(id) ?: return null
+        // Playing here: wait for a pause, as other synced changes do.
+        if (queueBoard.isLoadedInPlayer(id) && queueBoard.playerPlaying) return Outcome.Deferred
+        if (!queueBoard.applyRemote(remote, replacing = hash, dropAgain = ids)) return Outcome.Deferred
+        Timber.tag(TAG).d("Queue $id: took the server's rev ${remote.rev} without the episodes played here")
+        return if (queueBoard.localContentHash(id) == remote.content.hash()) Outcome.Done else pushContent(api, id, force = false, device = device)
     }
 
     private suspend fun mergeQueue(api: QueueSyncApi, id: String, remote: RemoteQueue, device: String): Outcome {

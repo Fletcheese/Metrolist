@@ -1521,6 +1521,15 @@ class MainActivity : FragmentActivity() {
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
 
+                    com.metrolist.music.ui.menu.MarkWatchedSnackbar(
+                        playerConnection = playerConnection,
+                        modifier =
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .windowInsetsPadding(WindowInsets.systemBars)
+                                .padding(bottom = NavigationBarHeight + MiniPlayerHeight),
+                    )
+
                     if (showAccountDialog) {
                         AccountSettingsDialog(
                             onDismiss = {

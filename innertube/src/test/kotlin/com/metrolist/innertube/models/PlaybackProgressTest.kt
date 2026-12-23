@@ -24,6 +24,13 @@ class PlaybackProgressTest {
     }
 
     @Test
+    fun `the played label every row carries does not mean played`() {
+        assertNull(
+            percent("""{"musicPlaybackProgressRenderer":{"playedText":{"runs":[{"text":"Played"}]},"durationText":{"runs":[{"text":"1 hr"}]}}}"""),
+        )
+    }
+
+    @Test
     fun `legacy fractional value is scaled`() {
         assertEquals(50, percent("""{"value":0.5}"""))
     }

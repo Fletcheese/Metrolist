@@ -398,6 +398,11 @@ class PlayerConnection(
         )
     }
 
+    /** FletchTunes (row 252): "Mark watched" on a podcast episode; MusicService.markedWatched then offers Undo. */
+    fun markWatched(episodeId: String) = service.markWatched(episodeId)
+
+    fun undoMarkWatched(undo: com.metrolist.music.playback.queue.WatchedUndo) = service.undoMarkWatched(undo)
+
     /** Puts a song taken out by [removeFromQueue] back where it was, in the same shuffle order. */
     fun undoRemoveFromQueue(removed: RemovedQueueSong) {
         if (shouldBlockPlaybackChanges?.invoke() == true) return

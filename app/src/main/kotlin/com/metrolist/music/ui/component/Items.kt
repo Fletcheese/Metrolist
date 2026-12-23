@@ -1129,7 +1129,7 @@ fun MediaMetadataListItem(
     )
 }
 
-/** FletchTunes listened marker: "Played" or "N min left" in place of the duration, or null for no progress. */
+/** FletchTunes listened marker: "Played" (only when it counts as played) or "N min left" in place of the duration, or null for no progress. */
 internal fun episodeProgressLabel(
     percent: Int?,
     durationSeconds: Int?,

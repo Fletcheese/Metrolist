@@ -81,6 +81,10 @@ class AdFreeSourceResolver(
     /** The pinned swap for [episodeId], or null when it plays the feed or is not decided yet. */
     fun pinnedSwap(episodeId: String): AdFreeSwap? = (pinned[episodeId] as? Decision.Upload)?.swap
 
+    /** Row 252: the ad-free upload of [episodeId], playing now or found before, if there is one. */
+    fun knownUpload(episodeId: String): String? =
+        pinnedSwap(episodeId)?.videoId ?: (load(episodeId) as? Stored.Ok)?.swap?.videoId
+
     fun isDecided(episodeId: String): Boolean = pinned.containsKey(episodeId)
 
     /**

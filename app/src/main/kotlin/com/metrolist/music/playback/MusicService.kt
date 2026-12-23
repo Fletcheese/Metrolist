@@ -211,10 +211,12 @@ import com.metrolist.music.playback.queues.EmptyQueue
 import com.metrolist.music.playback.queue.AlarmStart
 import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
+import com.metrolist.music.playback.queue.PlayerPlace
 import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queue.SingleSongs
 import com.metrolist.music.playback.queue.alarmIsSilent
 import com.metrolist.music.playback.queue.alarmSongChoices
+import com.metrolist.music.playback.queue.WatchedUndo
 import com.metrolist.music.playback.queue.isPlaylistKey
 import com.metrolist.music.playback.queue.planAlarmStart
 import com.metrolist.music.playback.queue.planLinkedStart
@@ -228,6 +230,7 @@ import com.metrolist.music.playback.queues.filterVideoSongs
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
+import com.metrolist.music.utils.EpisodeMarks
 import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.utils.EpisodeReleaseDate
 import com.metrolist.music.utils.EpisodeResumeHints
@@ -264,6 +267,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -348,6 +352,10 @@ class MusicService :
     /** Row 260: which queue belongs to which playlist. */
     @Inject
     lateinit var playlistQueues: PlaylistQueues
+
+    /** Tells YouTube which episodes were finished here (row 252). */
+    @Inject
+    lateinit var watchedReporter: WatchedReporter
 
     /** Room-backed id of the currently active parallel queue (see QueueBoard), if any. */
     @Volatile
@@ -1116,6 +1124,7 @@ class MusicService :
         scope.launch {
             connectivityObserver.networkStatus.collect { isConnected ->
                 isNetworkConnected.value = isConnected
+                if (isConnected) watchedReporter.kick()
                 if (isConnected && waitingForNetworkConnection.value) {
                     triggerRetry()
                 }
@@ -1658,6 +1667,29 @@ class MusicService :
             queueBoard.reloadRequests.collect { id -> reloadSyncedQueue(id) }
         }
         scope.launch { watchPlaylists() }
+
+        // Row 252: played episodes leave the queue in the player, and every queue as soon as
+        // YouTube's progress or another device's mark says they are played.
+        scope.launch {
+            queueBoard.loadedDrops.collect { drop -> dropFromLoadedQueue(drop, "played") }
+        }
+        applicationScope.launch {
+            combine(EpisodeResumeHints.version, EpisodeMarks.version) { hints, marks -> hints to marks }
+                .drop(1)
+                .debounce(2.seconds)
+                .collect { sweepPlayed("progress changed") }
+        }
+        applicationScope.launch {
+            delay(20.seconds)
+            while (isActive) {
+                if (connectivityManager.activeNetwork != null) {
+                    runCatching { checkQueuedEpisodesOnYouTube(queueBoard) }
+                        .onFailure { Timber.tag(TAG).w(it, "Could not check the queued episodes on YouTube") }
+                }
+                watchedReporter.kick()
+                delay(6.hours)
+            }
+        }
 
         // Parallel queues: keep the active queue's in-song position fresh, so switching back to
         // it (or a force kill) resumes close to where it was rather than at the song's start.
@@ -2904,6 +2936,7 @@ class MusicService :
     }
 
     fun playNext(items: List<MediaItem>) {
+        keepQueuedEpisodes(items)
         val guest = isListenTogetherGuest()
         if (player.mediaItemCount == 0 && !guest) {
             playQueue(SingleSongs.queueForAdded(items))
@@ -3010,7 +3043,14 @@ class MusicService :
         }
     }
 
+    /** Row 252: an episode queued on purpose after it was played stays until it finishes again. */
+    private fun keepQueuedEpisodes(items: List<MediaItem>) {
+        val episodes = items.filter { it.metadata?.isEpisode == true }.map { it.mediaId }
+        if (episodes.isNotEmpty()) applicationScope.launch { queueBoard.keepPlayed(episodes) }
+    }
+
     fun addToQueue(items: List<MediaItem>) {
+        keepQueuedEpisodes(items)
         if (player.mediaItemCount == 0 && !isListenTogetherGuest()) {
             playQueue(SingleSongs.queueForAdded(items), playWhenReady = false)
             return
@@ -3436,7 +3476,11 @@ class MusicService :
                 ((database.getDuration(episodeId) ?: 0) * 1000L).takeIf { it > 0 }
                     ?: swap?.feedDurationMs?.takeIf { swap.translate && it > 0 }
                     ?: 0L
-            val youtubePercent = EpisodeResumeHints.youtubePercent(episodeId)?.takeIf { it > 0 }
+            val mark = EpisodeMarks.state(episodeId)
+            val youtubePercent =
+                EpisodeResumeHints.youtubePercent(episodeId)?.takeIf {
+                    it > 0 && !(mark == EpisodeMarks.State.KEPT && EpisodeProgress.isPlayed(it))
+                }
             if (savedPosition == null && youtubePercent == null) return@launch
             withContext(Dispatchers.Main) {
                 // YouTube gives a percentage, so it needs the length; list items from a show page
@@ -3450,7 +3494,7 @@ class MusicService :
                     durationMs = playerFeedDuration()
                 }
                 if (player.currentMediaItem?.mediaId != episodeId) return@withContext
-                val merged = EpisodeProgress.percent(youtubePercent, savedPosition, durationMs?.let { (it / 1000).toInt() })
+                val merged = EpisodeProgress.percent(youtubePercent, savedPosition, durationMs?.let { (it / 1000).toInt() }, mark)
                 if (EpisodeProgress.isPlayed(merged) || (savedPosition != null && durationMs != null && savedPosition >= durationMs - 5_000L)) {
                     Timber.tag(TAG).d("Episode $episodeId already played ($merged%); playing from the start")
                     return@withContext
@@ -3483,6 +3527,7 @@ class MusicService :
             }
         }
         lastTransitionedMediaId = mediaItem?.mediaId
+        queueBoard.loadedSongId = mediaItem?.mediaId
         // FletchTunes offline mode: arriving at a song that isn't downloaded skips past it.
         // Posted, not run inline, so the seek doesn't re-enter this callback mid-dispatch.
         scope.launch { skipUnplayableWhileOffline() }
@@ -3493,26 +3538,41 @@ class MusicService :
         retryJob = null
         updateInitialBufferRecovery(player.playbackState)
 
+        val movedOnBySelf = movingOn
+        movingOn = false
         previousEpisodeId?.let { episodeId ->
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                // FletchTunes listened marker: it played through to the next item, so it is finished.
-                markEpisodeFinished(episodeId, previousEpisodeDurationMs)
+            val left = episodeId != mediaItem?.mediaId
+            val playedThrough =
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            val leftAt = episodeLeft?.takeIf { it.id == episodeId }
+            val finished =
+                playedThrough ||
+                    left &&
+                    PodcastQueue.finishedOnLeave(
+                        playedThrough = false,
+                        positionMs = leftAt?.positionMs ?: previousEpisodePosition,
+                        durationMs = leftAt?.durationMs?.takeIf { it > 0 } ?: previousEpisodeDurationMs,
+                    )
+            if (justFinishedEpisodeId == episodeId) {
+                // Already finished (it ended the queue) or marked watched.
+                if (left) justFinishedEpisodeId = null
+            } else if (finished) {
+                episodeFinished(episodeId, previousEpisodeDurationMs)
+                if (left) {
+                    justFinishedEpisodeId = null
+                    dropEverywhere(episodeId, "finished in FletchTunes")
+                }
             } else if (previousEpisodePosition > 0) {
                 saveEpisodePosition(episodeId, previousEpisodePosition)
             }
-            // The Podcasts queue keeps only episodes still to listen to.
-            if (episodeId != mediaItem?.mediaId &&
-                PodcastQueue.finishedOnLeave(
-                    playedThrough = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
-                    positionMs = previousEpisodePosition,
-                    durationMs = previousEpisodeDurationMs,
-                )
-            ) {
-                dropFinishedPodcastEpisode(episodeId)
+            if (left) {
+                // Row 258: the next play of it decides its source afresh (from the stored answer).
+                adFreeSource.release(episodeId)
+                // Row 252: if YouTube already had it as played, it only stayed while it was loaded.
+                applicationScope.launch { sweepPlayed("playback moved on") }
             }
-            // Row 258: the next play of it decides its source afresh (from the stored answer).
-            if (episodeId != mediaItem?.mediaId) adFreeSource.release(episodeId)
         }
+        episodeLeft = null
         previousEpisodeId = null
         previousEpisodePosition = 0L
         previousEpisodeDurationMs = 0L
@@ -3520,11 +3580,21 @@ class MusicService :
         val newMetadata = mediaItem?.metadata
         if (newMetadata?.isEpisode == true) {
             previousEpisodeId = newMetadata.id
+            val reloaded = syncedReloadEpisodeId == newMetadata.id
+            val startedOnPurpose =
+                !reloaded && !movedOnBySelf &&
+                    reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
             scope.launch {
                 delay(100)
+                if (startedOnPurpose && player.playWhenReady && player.currentMediaItem?.mediaId == newMetadata.id) {
+                    queueBoard.keepPlayed(listOf(newMetadata.id))
+                }
                 restoreEpisodePosition(newMetadata.id)
             }
         }
+
+        syncedReloadEpisodeId = null
 
         // Force Repeat One if the player ignored it and auto-advanced
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -3636,12 +3706,17 @@ class MusicService :
             player.currentMediaItem?.mediaId?.let { mediaId ->
                 scope.launch(Dispatchers.IO) { markCachedIfFullyDownloaded(mediaId) }
             }
-            // FletchTunes listened marker: the last episode in the queue played to its end.
-            val endedEpisodeId = player.currentMediaItem?.metadata?.takeIf { it.isEpisode }?.let { episode ->
-                previousEpisodePosition = 0L
-                markEpisodeFinished(episode.id, player.duration.takeIf { it != C.TIME_UNSET }?.let { storedDuration(episode.id, it) } ?: 0L)
-                episode.id
-            }
+            // FletchTunes listened marker: the last episode in the queue played to its end. Taking
+            // the playing last song out also ends the queue, but on its first song, at 0:00.
+            val endedEpisodeId =
+                player.currentMediaItem?.metadata?.takeIf { episode ->
+                    episode.isEpisode && player.duration != C.TIME_UNSET &&
+                        PodcastQueue.finishedOnLeave(false, player.currentPosition, player.duration)
+                }?.let { episode ->
+                    previousEpisodePosition = 0L
+                    episodeFinished(episode.id, storedDuration(episode.id, player.duration))
+                    episode.id
+                }
 
             // Row 198: the queue ran out (repeat off, nothing after this song, or the playing last
             // song was just removed), so it goes back to its first song, paused, and QueueBoard and
@@ -3657,8 +3732,8 @@ class MusicService :
                     Timber.tag(TAG).d("Queue ended: back to its first song, paused")
                     recordActiveQueuePlayback()
                     queueBoard.nudgeSync(com.metrolist.music.playback.queue.QueueBoard.SyncNudge.FLUSH)
-                    // The Podcasts queue's last episode finished: it leaves the queue.
-                    endedEpisodeId?.let { dropFinishedPodcastEpisode(it) }
+                    // The queue's last episode finished: it leaves the queues.
+                    endedEpisodeId?.let { dropEverywhere(it, "finished in FletchTunes", evenCurrent = true) }
                 }
             }
 
@@ -3767,6 +3842,13 @@ class MusicService :
 
         if (playWhenReady) {
             applyCachedAudioNormalizationNow()
+            // Row 252: Play on a loaded episode that is already played is starting it again.
+            player.currentMediaItem?.metadata
+                ?.takeIf { it.isEpisode && player.currentPosition < 3_000 && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST }
+                ?.let { episode ->
+                    if (justFinishedEpisodeId == episode.id) justFinishedEpisodeId = null
+                    applicationScope.launch { queueBoard.keepPlayed(listOf(episode.id)) }
+                }
         }
 
         updateInitialBufferRecovery(player.playbackState)
@@ -5356,6 +5438,8 @@ class MusicService :
         val generation = boardQueueGeneration
         if (activeQueueBoardId == PodcastQueue.ID && player.mediaItemCount > 0) {
             scope.launch(SilentHandler) {
+                queueBoard.keepPlayed(listOf(episode.id))
+                if (generation != boardQueueGeneration || player.mediaItemCount == 0) return@launch
                 val existing = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episode.id }
                 val target =
                     if (existing != null) {
@@ -5376,6 +5460,7 @@ class MusicService :
             return
         }
         scope.launch(SilentHandler) {
+            queueBoard.keepPlayed(listOf(episode.id))
             val (songs, index) =
                 runCatching { queueBoard.putInPodcastQueue(episode, getString(R.string.podcasts_queue_title)) }
                     .onFailure { Timber.tag(TAG).e(it, "Failed to put episode in the Podcasts queue") }
@@ -5497,29 +5582,222 @@ class MusicService :
         }
     }
 
-    /**
-     * FletchTunes (2026-12-13): a finished episode leaves the Podcasts queue, if that queue is
-     * playing. Run in a later turn, never inside the player callback that noticed it. The last
-     * episode empties the player, so QueueBoard is emptied directly (the player's own save skips
-     * an empty player).
-     */
-    private fun dropFinishedPodcastEpisode(episodeId: String) {
-        if (activeQueueBoardId != PodcastQueue.ID) return
+    // ---- Played episodes (row 252, see queue/PlayedEpisodes.kt) ------------------------------
+
+    /** An episode playback just left, and where, in its own (feed) time. */
+    private data class EpisodeLeft(val id: String, val positionMs: Long, val durationMs: Long)
+
+    private var episodeLeft: EpisodeLeft? = null
+
+    /** Finished or marked watched already, so leaving it neither finishes it again nor saves a position. */
+    private var justFinishedEpisodeId: String? = null
+
+    /** The next transition is this service taking a song out, not a song being chosen. */
+    private var movingOn = false
+
+    /** The episode a synced copy of the queue is being reloaded at: not started on purpose here. */
+    private var syncedReloadEpisodeId: String? = null
+
+    /** An episode reached its end, or was left in its last few seconds: played, here and on YouTube. */
+    private fun episodeFinished(episodeId: String, durationMs: Long) {
+        justFinishedEpisodeId = episodeId
+        EpisodeMarks.set(episodeId, EpisodeMarks.State.FINISHED)
+        markEpisodeFinished(episodeId, durationMs)
+        // After this play's own last watch-time ping.
+        watchedReporter.report(episodeId, watchedIds(episodeId), delayMs = 5_000)
+    }
+
+    /** The ids YouTube is told about: the episode his lists have, and its ad-free upload. */
+    private fun watchedIds(episodeId: String) = listOfNotNull(episodeId, adFreeSource.knownUpload(episodeId)).distinct()
+
+    private suspend fun sweepPlayed(trigger: String) {
+        runCatching { queueBoard.sweepPlayed(trigger) }
+            .onFailure { if (it is CancellationException) throw it else Timber.tag(TAG).e(it, "Failed to take played episodes out of the queues") }
+    }
+
+    /** Takes [episodeId] out of every queue that is not archived, now. */
+    private fun dropEverywhere(episodeId: String, why: String, evenCurrent: Boolean = false) {
+        val drop = mapOf(episodeId to why)
+        applicationScope.launch {
+            runCatching { queueBoard.dropEpisodes(drop, "finished") }
+                .onFailure { Timber.tag(TAG).e(it, "Failed to take $episodeId out of the queues") }
+        }
         scope.launch(SilentHandler) {
+            // A later turn, never inside the player callback that noticed it.
             kotlinx.coroutines.yield()
-            if (activeQueueBoardId != PodcastQueue.ID) return@launch
-            val at = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episodeId } ?: return@launch
-            Timber.tag(TAG).d("Podcasts queue: $episodeId finished, taking it out")
-            if (player.mediaItemCount == 1) {
-                player.clearMediaItems()
-                enqueueBoardWrite {
-                    runCatching { queueBoard.removeFromPodcastQueue(episodeId) }
-                        .onFailure { Timber.tag(TAG).e(it, "Failed to empty the Podcasts queue") }
+            dropFromLoadedQueue(drop, "finished", evenCurrent)
+        }
+    }
+
+    /** True while [dropFromLoadedQueue] takes songs out: it saves the queue itself. */
+    private var droppingPlayed = false
+    private val dropLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Takes [drop] (episode id to why) out of the queue in the player, each in its own main-thread
+     * turn (the row 194 crash). The current one stays unless [evenCurrent]: then the player moves
+     * to the next song, playing or paused as it was, or stops if there is none. The save does not
+     * count as playing the queue unless it is playing. Not as a Listen Together guest. Main thread.
+     */
+    private suspend fun dropFromLoadedQueue(drop: Map<String, String>, trigger: String, evenCurrent: Boolean = false) {
+        if (isListenTogetherGuest()) return
+        dropLock.lock()
+        try {
+            val id = activeQueueBoardId
+            fun next(): Int? =
+                (0 until player.mediaItemCount).firstOrNull {
+                    player.getMediaItemAt(it).mediaId in drop && (evenCurrent || it != player.currentMediaItemIndex)
                 }
-            } else {
+            if (next() == null) return
+            droppingPlayed = true
+            while (activeQueueBoardId == id) {
+                val at = next() ?: break
+                val episodeId = player.getMediaItemAt(at).mediaId
+                Timber.tag("PlayedEpisodes").i("Removing $episodeId from the queue in the player ($id): ${drop[episodeId]} [$trigger]")
+                if (at == player.currentMediaItemIndex) {
+                    justFinishedEpisodeId = episodeId
+                    if (player.mediaItemCount == 1) {
+                        player.clearMediaItems()
+                        // The player's own save skips an empty queue.
+                        if (id != null) {
+                            enqueueBoardWrite {
+                                runCatching { queueBoard.emptyAfterDrop(id, drop, trigger) }
+                                    .onFailure { Timber.tag(TAG).e(it, "Failed to empty queue $id") }
+                            }
+                        }
+                        break
+                    }
+                    movingOn = true
+                    // Nothing after it: the end that follows is the queue running out (row 195).
+                    if (!player.hasNextMediaItem() && player.playbackState != STATE_IDLE) lastSongRemoved = true
+                }
                 player.removeMediaItem(at)
+                kotlinx.coroutines.yield()
+            }
+            droppingPlayed = false
+            syncActiveQueueToBoard(played = player.playWhenReady)
+            droppingPlayed = true
+            // The player reports the change in later turns.
+            delay(100)
+        } finally {
+            if (droppingPlayed) {
+                droppingPlayed = false
+                syncActiveQueueToBoard(played = player.playWhenReady)
+            }
+            dropLock.unlock()
+        }
+    }
+
+    private suspend fun awaitBoardWrites() {
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        enqueueBoardWrite { done.complete(Unit) }
+        done.await()
+    }
+
+    /** An episode was just marked watched: what its Undo needs, for the confirmation to offer. */
+    val markedWatched = kotlinx.coroutines.flow.MutableSharedFlow<WatchedUndo>(extraBufferCapacity = 1)
+
+    /**
+     * "Mark watched": what finishing [episodeId] does (played here and on YouTube, out of the lists
+     * and the queues). If it is loaded, the player moves on. YouTube is only told once the Undo
+     * has gone, since that cannot be taken back. Main thread.
+     */
+    fun markWatched(episodeId: String) {
+        scope.launch(SilentHandler) {
+            val current = player.currentMediaItem?.takeIf { it.mediaId == episodeId }
+            val positionMs =
+                if (current != null) {
+                    storedPosition(episodeId, player.currentPosition)
+                } else {
+                    withContext(Dispatchers.IO) { database.getPlaybackPosition(episodeId) }
+                }
+            recordActiveQueuePlayback()
+            awaitBoardWrites()
+            val places = queueBoard.placesOf(episodeId)
+            val at = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episodeId }
+            val inPlayer =
+                at?.takeIf { !isListenTogetherGuest() }?.let {
+                    PlayerPlace(
+                        queueId = activeQueueBoardId,
+                        item = player.getMediaItemAt(it),
+                        realOrder = (0 until player.mediaItemCount).map { i -> player.getMediaItemAt(i).mediaId },
+                        playOrder = com.metrolist.music.playback.queue.playOrderOf(player).map { i -> player.getMediaItemAt(i).mediaId },
+                        wasCurrent = it == player.currentMediaItemIndex,
+                        wasPlaying = player.playWhenReady,
+                    )
+                }
+            val before = EpisodeMarks.set(episodeId, EpisodeMarks.State.FINISHED)
+            Timber.tag("PlayedEpisodes").i("Marked watched: $episodeId (was at ${positionMs}ms, in ${places.size} queue(s))")
+            if (inPlayer?.wasCurrent == true) justFinishedEpisodeId = episodeId
+            markEpisodeFinished(episodeId, 0L)
+            watchedReporter.report(episodeId, watchedIds(episodeId), delayMs = MARK_WATCHED_UNDO_MS)
+            val drop = mapOf(episodeId to "marked watched")
+            queueBoard.dropEpisodes(drop, "mark watched")
+            dropFromLoadedQueue(drop, "mark watched", evenCurrent = true)
+            markedWatched.tryEmit(WatchedUndo(episodeId, before, positionMs, places, inPlayer))
+        }
+    }
+
+    /** Undo of [markWatched]: not played again, and back in its queues where it was. Main thread. */
+    fun undoMarkWatched(undo: WatchedUndo) {
+        val episodeId = undo.episodeId
+        scope.launch(SilentHandler) {
+            if (!watchedReporter.cancel(episodeId)) Timber.tag(TAG).w("Undo of mark watched: YouTube may already have $episodeId")
+            val state = undo.before?.state?.takeIf { it == EpisodeMarks.State.KEPT } ?: EpisodeMarks.State.OPEN
+            EpisodeMarks.set(episodeId, state)
+            withContext(Dispatchers.IO) { database.updatePlaybackPosition(episodeId, undo.positionMs) }
+            awaitBoardWrites()
+            val inPlayer = undo.player?.takeIf { it.queueId == activeQueueBoardId }
+            for (place in undo.places) {
+                if (inPlayer != null && player.mediaItemCount > 0 && place.queueId == inPlayer.queueId) continue
+                queueBoard.putBack(place, episodeId)
+            }
+            if (inPlayer == null || isListenTogetherGuest()) return@launch
+            val queueId = inPlayer.queueId
+            if (player.mediaItemCount > 0) {
+                putBackInPlayer(inPlayer, episodeId)
+                delay(100)
+                awaitBoardWrites()
+                undo.places.firstOrNull { it.queueId == queueId }?.let { queueBoard.putBackOriginalOrder(it) }
+            } else if (queueId != null) {
+                val queue = queueBoard.queueFlow(queueId).first() ?: return@launch
+                val songs = queueBoard.loadSongs(queueId)
+                if (songs.isEmpty()) return@launch
+                syncedReloadEpisodeId = episodeId
+                playQueue(
+                    ListQueue(
+                        title = queue.title,
+                        items = songs.map { it.toMediaItem() },
+                        startIndex = queue.currentIndex.coerceIn(0, songs.size - 1),
+                        position = queue.positionMs,
+                        sourceKey = queue.sourceKey,
+                    ),
+                    playWhenReady = inPlayer.wasPlaying,
+                    resumeBoardQueueId = queueId,
+                )
             }
         }
+    }
+
+    private suspend fun putBackInPlayer(place: PlayerPlace, episodeId: String) {
+        val now = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        if (episodeId in now) return
+        val playOrder = com.metrolist.music.playback.queue.playOrderOf(player)
+        val at = com.metrolist.music.playback.queue.placeAfterPredecessor(now, place.realOrder, episodeId)
+        val playAt = com.metrolist.music.playback.queue.placeAfterPredecessor(playOrder.map { now[it] }, place.playOrder, episodeId)
+        player.addMediaItem(at, place.item)
+        if (player.shuffleModeEnabled) {
+            val order = playOrder.mapTo(ArrayList()) { if (it >= at) it + 1 else it }.apply { add(playAt, at) }
+            player.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
+        }
+        if (!place.wasCurrent) return
+        // Back to it, at its saved position (restoreEpisodePosition), playing if it was.
+        kotlinx.coroutines.yield()
+        movingOn = true
+        player.seekTo(at, 0L)
+        kotlinx.coroutines.yield()
+        if (player.playbackState == STATE_IDLE) player.prepare()
+        if (place.wasPlaying) player.playWhenReady = true
     }
 
     // ---- Playlist links (row 260, see queue/PlaylistLink.kt) ---------------------------------
@@ -5775,7 +6053,7 @@ class MusicService :
         val id = activeQueueBoardId ?: return
         if (player.mediaItemCount == 0) return
         // Row 201: a reorder in progress saves once, when it is done. Row 260: so do added songs.
-        if (reorderingQueue || addingPlaylistSongs) return
+        if (reorderingQueue || addingPlaylistSongs || droppingPlayed) return
         // Saved in play order (the shuffle order when shuffle is on), so a queue's saved index
         // is "how far through it you are" and resuming it continues the same shuffle.
         val order = playOrderIndices()
@@ -5954,6 +6232,7 @@ class MusicService :
         // Detach first, so playQueue() does not save the player's old copy over the synced one.
         activeQueueBoardId = null
         queueBoard.reloadDone(id)
+        syncedReloadEpisodeId = songs[queue.currentIndex.coerceIn(0, songs.size - 1)].id
         playQueue(
             ListQueue(
                 title = queue.title,
@@ -6219,6 +6498,7 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
+        queueBoard.loadedSongId = null
         queueBoard.playerAttached = false
         queueBoard.playerPlaying = false
 
@@ -6848,6 +7128,22 @@ class MusicService :
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
             scheduleCrossfade()
         }
+        // Row 252: exactly where an episode was left, for the transition that follows.
+        val leftId = oldPosition.mediaItem?.takeIf { it.metadata?.isEpisode == true }?.mediaId
+        if (leftId != null && (leftId != newPosition.mediaItem?.mediaId || oldPosition.mediaItemIndex != newPosition.mediaItemIndex)) {
+            val timeline = player.currentTimeline
+            val durationMs =
+                oldPosition.mediaItemIndex.takeIf { it in 0 until timeline.windowCount }
+                    ?.let { timeline.getWindow(it, androidx.media3.common.Timeline.Window()) }
+                    ?.takeIf { it.mediaItem.mediaId == leftId && it.durationMs != C.TIME_UNSET }
+                    ?.durationMs ?: 0L
+            episodeLeft =
+                EpisodeLeft(
+                    id = leftId,
+                    positionMs = storedPosition(leftId, oldPosition.positionMs),
+                    durationMs = if (durationMs > 0) storedDuration(leftId, durationMs) else 0L,
+                )
+        }
     }
 
     private fun scheduleCrossfade() {
@@ -7098,6 +7394,8 @@ class MusicService :
         const val MAX_RETRY_COUNT = 10
 
         private const val INITIAL_BUFFER_RECOVERY_DELAY_MS = 15_000L
+        /** "Mark watched" tells YouTube this long after, so Undo (shown for less) can still stop it. */
+        private const val MARK_WATCHED_UNDO_MS = 15_000L
         private const val INITIAL_BUFFER_RECOVERY_POSITION_MS = 5_000L
         // media3's built-in StuckPlayerDetector raises its own PlaybackException after 10s of
         // no progress; wait a bit past that before trusting STATE_READY as real success.
