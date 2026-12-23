@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1508,14 +1510,17 @@ fun ItemThumbnail(
     episodeProgressPercent: Int? = null,
 ) {
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
-    
+    // The loaded image's own size, so episode progress sits on the picture when it is not square.
+    val loadedSize = remember(thumbnailUrl) { mutableStateOf(Size.Unspecified) }
+    val artSize = { if (cropAlbumArt) Size.Unspecified else loadedSize.value }
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxSize()
             .aspectRatio(thumbnailRatio)
             .clip(shape)
-            .episodeProgressBar(episodeProgressPercent, MaterialTheme.colorScheme.primary)
+            .episodeProgressBar(episodeProgressPercent, MaterialTheme.colorScheme.primary, shape, artSize)
     ) {
         if (albumIndex == null) {
             AsyncImage(
@@ -1530,7 +1535,8 @@ fun ItemThumbnail(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(shape)
-                    .episodeProgressArt(episodeProgressPercent)
+                    .episodeProgressArt(episodeProgressPercent, artSize),
+                onSuccess = { loadedSize.value = it.painter.intrinsicSize },
             )
         }
 
