@@ -168,4 +168,39 @@ class YouTubeWatchedSyncTest {
         YouTube.episodesListener!!.run { onEpisodes(account(), show.podcastIds.first(), true, rows) }
         assertEquals(EpisodeMarks.State.FINISHED, EpisodeMarks.state("feed904"))
     }
+
+    /** One row of New Episodes ([show] null) or of a show's page, as they come within a second on a first start. */
+    private fun oneRow(id: String, show: String?, percent: Int) {
+        val row = SongItem(id, "Title $id", emptyList(), Album("Show", "MPSPfirst"), thumbnail = "", isEpisode = true, playbackProgressPercent = percent)
+        YouTube.episodesListener!!.run { onEpisodes(account(), show, true, listOf(row)) }
+        EpisodeResumeHints.remember(listOf(EpisodeProgress.Ref(id, percent, 3600)))
+    }
+
+    @Test
+    fun `two answers that disagree on the first start are not a watch`() = runBlocking {
+        val id = board.startQueue(null, "One", listOf(episode("s5a"), episode("s5b")))
+        savePosition("s5a", 900_000L)
+        oneRow("s5a", show = null, percent = 0)
+        Thread.sleep(300)
+        oneRow("s5a", show = "MPSPfirst", percent = 100)
+        assertNull(EpisodeMarks.get("s5a"))
+        assertTrue(board.playedInQueues().isEmpty())
+        board.releaseSweep()
+        board.sweepPlayed("test")
+        assertEquals(listOf("s5a", "s5b"), board.songIds(id))
+    }
+
+    @Test
+    fun `starting an episode only YouTube calls finished keeps the place saved here`() = runBlocking {
+        board.startQueue(null, "One", listOf(episode("s6a"), episode("s6b")))
+        savePosition("s6a", 900_000L)
+        savePosition("s6b", 900_000L)
+        EpisodeMarks.set("s6a", EpisodeMarks.State.FINISHED, video = "s6a")
+        // Finished here: that one starts from the top.
+        EpisodeMarks.set("s6b", EpisodeMarks.State.FINISHED)
+        assertEquals(setOf("s6a", "s6b"), board.keepPlayed(listOf("s6a", "s6b")))
+        val positions = withContext(Dispatchers.IO) { listOf("s6a", "s6b").map { internal.dao.getPlaybackPosition(it) } }
+        assertEquals(listOf(900_000L, null), positions)
+        assertEquals(EpisodeMarks.State.KEPT, EpisodeMarks.state("s6a"))
+    }
 }
