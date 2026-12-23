@@ -6,6 +6,7 @@
 package com.metrolist.music.utils
 
 import com.metrolist.music.db.entities.EpisodePosition
+import com.metrolist.music.models.MediaMetadata
 
 /**
  * FletchTunes: how far a podcast episode has been listened to, merging YouTube's own
@@ -36,6 +37,51 @@ object EpisodeProgress {
     }
 
     fun isPlayed(percent: Int?): Boolean = percent != null && percent >= PLAYED_PERCENT
+
+    /** How much of the artwork reads as played, 0 to 1; a played episode is wholly marked. */
+    fun fraction(percent: Int?): Float =
+        when {
+            percent == null || percent <= 0 -> 0f
+            isPlayed(percent) -> 1f
+            else -> percent / 100f
+        }
+
+    /** The playing episode's progress, straight from the player. */
+    data class Playing(
+        val id: String,
+        val percent: Int,
+    )
+
+    /**
+     * Live progress of the playing [metadata], or null for a song, for a position too short to
+     * save (the player starts at 0 and then seeks to the saved position) and for under 1%.
+     */
+    fun playing(
+        metadata: MediaMetadata?,
+        positionMs: Long,
+        durationMs: Long,
+    ): Playing? {
+        if (metadata == null || !metadata.isEpisode || positionMs < MIN_SAVED_POSITION_MS) return null
+        val durationSeconds = if (durationMs > 0) (durationMs / 1000).toInt() else metadata.duration
+        return localPercent(positionMs, durationSeconds)?.takeIf { it > 0 }?.let { Playing(metadata.id, it) }
+    }
+
+    /** What a queue row shows: the player's own position for the playing episode, else the merged progress. */
+    fun shown(
+        id: String,
+        progress: Map<String, Int>,
+        playing: Playing?,
+    ): Int? = playing?.takeIf { it.id == id }?.percent ?: progress[id]
+
+    /** The episodes in a queue, once each; songs never have progress. */
+    fun queueRefs(
+        items: List<MediaMetadata>,
+        youtubePercent: (String) -> Int?,
+    ): List<Ref> =
+        items
+            .filter { it.isEpisode }
+            .distinctBy { it.id }
+            .map { Ref(it.id, youtubePercent(it.id), it.duration) }
 
     /** Positions under this are not saved (matches MusicService.saveEpisodePosition). */
     const val MIN_SAVED_POSITION_MS = 3_000L

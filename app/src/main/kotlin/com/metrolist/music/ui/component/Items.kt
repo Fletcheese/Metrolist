@@ -121,6 +121,7 @@ import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.ui.utils.resize
+import com.metrolist.music.utils.episodeProgressPercent
 import com.metrolist.music.utils.joinByBullet
 import com.metrolist.music.utils.joinToArtistString
 import com.metrolist.music.utils.makeTimeString
@@ -512,6 +513,7 @@ fun SongListItem(
 ) {
     val artistNameAliases = LocalArtistNameAliases.current
     val swipeEnabled by rememberPreference(SwipeToSongKey, defaultValue = false)
+    val episodeProgressPercent = song.song.episodeProgressPercent()
 
     val content: @Composable () -> Unit = {
          ListItem(
@@ -524,7 +526,8 @@ fun SongListItem(
                                song.orderedArtists.joinToArtistString(" ${stringResource(R.string.and)} ") {
                                    ArtistNameAliases.resolve(artistNameAliases, it.id, it.name)
                                },
-                              makeTimeString(song.song.duration * 1000L)
+                              episodeProgressLabel(episodeProgressPercent, song.song.duration)
+                                  ?: makeTimeString(song.song.duration * 1000L)
                           ),
                           style = MaterialTheme.typography.bodySmall,
                           color = MaterialTheme.colorScheme.secondary,
@@ -548,6 +551,7 @@ fun SongListItem(
                              if (song.isDownloaded) thumbnailUrl else thumbnailUrl.resize(200, 200)
                          },
                      albumIndex = albumIndex,
+                     episodeProgressPercent = episodeProgressPercent,
                      isSelected = isSelected,
                      isActive = isActive,
                      isPlaying = isPlaying,
@@ -1074,6 +1078,8 @@ fun MediaMetadataListItem(
     isSelected: Boolean = false,
     isActive: Boolean = false,
     isPlaying: Boolean = false,
+    /** FletchTunes listened marker: 0-100 progress for a podcast episode, or null for none. */
+    episodeProgressPercent: Int? = null,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val artistNameAliases = LocalArtistNameAliases.current
@@ -1087,7 +1093,8 @@ fun MediaMetadataListItem(
                         mediaMetadata.artists.joinToArtistString(" ${stringResource(R.string.and)} ") {
                             ArtistNameAliases.resolve(artistNameAliases, it.id, it.name)
                         },
-                        makeTimeString(mediaMetadata.duration * 1000L)
+                        episodeProgressLabel(episodeProgressPercent, mediaMetadata.duration)
+                            ?: makeTimeString(mediaMetadata.duration * 1000L)
                     )
                     append(base)
                     if (mediaMetadata.suggestedBy != null && base.isNotEmpty()) {
@@ -1106,6 +1113,7 @@ fun MediaMetadataListItem(
             ItemThumbnail(
                 thumbnailUrl = mediaMetadata.thumbnailUrl,
                 albumIndex = null,
+                episodeProgressPercent = episodeProgressPercent,
                 isSelected = isSelected,
                 isActive = isActive,
                 isPlaying = isPlaying,
@@ -1120,7 +1128,7 @@ fun MediaMetadataListItem(
 }
 
 /** FletchTunes listened marker: "Played" or "N min left" in place of the duration, or null for no progress. */
-private fun episodeProgressLabel(
+internal fun episodeProgressLabel(
     percent: Int?,
     durationSeconds: Int?,
 ): String? {
@@ -1220,35 +1228,16 @@ fun YouTubeListItem(
             },
             badges = badges,
             thumbnailContent = {
-                Box {
-                    ItemThumbnail(
-                        thumbnailUrl = item.thumbnail,
-                        albumIndex = albumIndex,
-                        isSelected = isSelected,
-                        isActive = isActive,
-                        isPlaying = isPlaying,
-                        shape = if (item is ArtistItem) CircleShape else RoundedCornerShape(ThumbnailCornerRadius),
-                        modifier = Modifier.size(ListThumbnailSize)
-                    )
-                    if (episodeProgressPercent != null && episodeProgressPercent > 0) {
-                        // FletchTunes listened marker: a YouTube-style bar along the thumbnail's foot.
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .width(ListThumbnailSize)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(bottomStart = ThumbnailCornerRadius, bottomEnd = ThumbnailCornerRadius))
-                                .background(Color.Black.copy(alpha = 0.45f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(episodeProgressPercent.coerceIn(0, 100) / 100f)
-                                    .height(4.dp)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                        }
-                    }
-                }
+                ItemThumbnail(
+                    thumbnailUrl = item.thumbnail,
+                    albumIndex = albumIndex,
+                    episodeProgressPercent = episodeProgressPercent,
+                    isSelected = isSelected,
+                    isActive = isActive,
+                    isPlaying = isPlaying,
+                    shape = if (item is ArtistItem) CircleShape else RoundedCornerShape(ThumbnailCornerRadius),
+                    modifier = Modifier.size(ListThumbnailSize)
+                )
             },
             trailingContent = trailingContent,
             modifier = modifier,
@@ -1514,7 +1503,9 @@ fun ItemThumbnail(
     modifier: Modifier = Modifier,
     albumIndex: Int? = null,
     isSelected: Boolean = false,
-    thumbnailRatio: Float = 1f
+    thumbnailRatio: Float = 1f,
+    /** FletchTunes listened marker: 0-100 progress for a podcast episode, or null for none. */
+    episodeProgressPercent: Int? = null,
 ) {
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
     
@@ -1524,6 +1515,7 @@ fun ItemThumbnail(
             .fillMaxSize()
             .aspectRatio(thumbnailRatio)
             .clip(shape)
+            .episodeProgressBar(episodeProgressPercent, MaterialTheme.colorScheme.primary)
     ) {
         if (albumIndex == null) {
             AsyncImage(
@@ -1538,6 +1530,7 @@ fun ItemThumbnail(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(shape)
+                    .episodeProgressArt(episodeProgressPercent)
             )
         }
 
@@ -1580,7 +1573,8 @@ fun ItemThumbnail(
                     color = if (albumIndex != null)
                         Color.Transparent
                     else
-                        Color.Black.copy(alpha = ActiveBoxAlpha),
+                        // Lighter over episode progress, so the grey and coloured parts still tell apart.
+                        Color.Black.copy(alpha = if ((episodeProgressPercent ?: 0) > 0) 0.35f else ActiveBoxAlpha),
                     shape = shape
                 )
         )

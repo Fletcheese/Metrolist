@@ -6,9 +6,19 @@
 package com.metrolist.music.utils
 
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.SongEntity
+import com.metrolist.music.models.MediaMetadata
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 /**
  * FletchTunes listened marker: live merged progress for a list of episodes. One local query for
@@ -23,6 +33,26 @@ fun MusicDatabase.episodeProgress(episodes: List<EpisodeProgress.Ref>): Flow<Map
     }
 }
 
+/** SQLite on older Android takes at most 999 values in one query. */
+private const val QUERY_IDS = 900
+
+/**
+ * FletchTunes (row 261): the same for the episodes in a queue. Queue items carry no YouTube
+ * progress, so it comes from [EpisodeResumeHints], and a list loaded later updates the queue too.
+ */
+fun MusicDatabase.queueEpisodeProgress(items: List<MediaMetadata>): Flow<Map<String, Int>> {
+    val ids = EpisodeProgress.queueRefs(items) { null }.map { it.id }
+    if (ids.isEmpty()) return flowOf(emptyMap())
+    val positions = combine(ids.chunked(QUERY_IDS).map { episodePositions(it) }) { it.toList().flatten() }
+    return combine(positions, EpisodeResumeHints.version) { rows, _ ->
+        EpisodeProgress.merge(EpisodeProgress.queueRefs(items, EpisodeResumeHints::youtubePercent), rows)
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+}
+
+/** FletchTunes (row 261): merged progress of a stored episode, or null for a song. */
+fun SongEntity.episodeProgressPercent(): Int? =
+    if (isEpisode) EpisodeProgress.percent(EpisodeResumeHints.youtubePercent(id), playbackPosition, duration) else null
+
 /**
  * FletchTunes: YouTube's playbackProgress for the episodes the lists have shown, kept in memory so
  * playback can resume from the same merged position the marker shows, with no network call at
@@ -31,8 +61,17 @@ fun MusicDatabase.episodeProgress(episodes: List<EpisodeProgress.Ref>): Flow<Map
 object EpisodeResumeHints {
     private val youtubePercent = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
+    private val _version = MutableStateFlow(0)
+
+    /** Goes up when any episode's progress changes. */
+    val version: StateFlow<Int> = _version.asStateFlow()
+
     fun remember(episodes: List<EpisodeProgress.Ref>) {
-        episodes.forEach { episode -> episode.youtubePercent?.let { youtubePercent[episode.id] = it } }
+        var changed = false
+        episodes.forEach { episode ->
+            episode.youtubePercent?.let { if (youtubePercent.put(episode.id, it) != it) changed = true }
+        }
+        if (changed) _version.update { it + 1 }
     }
 
     fun youtubePercent(episodeId: String): Int? = youtubePercent[episodeId]

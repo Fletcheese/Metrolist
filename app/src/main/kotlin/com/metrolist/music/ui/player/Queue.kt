@@ -81,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.media3.exoplayer.offline.Download
+import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalDownloadUtil
 import com.metrolist.music.ui.component.OfflineBanner
 import com.metrolist.music.utils.rememberIsOnline
@@ -121,12 +122,15 @@ import com.metrolist.music.ui.component.BottomSheetState
 import com.metrolist.music.ui.component.LocalBottomSheetPageState
 import com.metrolist.music.ui.component.LocalMenuState
 import com.metrolist.music.ui.component.MediaMetadataListItem
+import com.metrolist.music.ui.component.rememberPlayingEpisodeProgress
 import com.metrolist.music.ui.menu.PlayerMenu
 import com.metrolist.music.ui.menu.QueueMenu
 import com.metrolist.music.ui.menu.SelectionMediaMetadataMenu
 import com.metrolist.music.ui.utils.ShowMediaInfo
+import com.metrolist.music.utils.EpisodeProgress
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.makeTimeString
+import com.metrolist.music.utils.queueEpisodeProgress
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.Job
@@ -714,6 +718,15 @@ fun Queue(
                 queueSongWindows.sumOf { it.mediaItem.metadata!!.duration }
             }
 
+        // FletchTunes (row 261): episode progress. Both states are read inside the rows only, so a
+        // change redraws just the rows whose own percentage changed.
+        val database = LocalDatabase.current
+        val episodeProgress =
+            remember(database, queueWindows) {
+                database.queueEpisodeProgress(queueWindows.mapNotNull { it.mediaItem.metadata })
+            }.collectAsStateWithLifecycle(initialValue = emptyMap())
+        val playingEpisode = rememberPlayingEpisodeProgress(playerConnection)
+
         val coroutineScope = rememberCoroutineScope()
 
         val headerItems = 1
@@ -904,6 +917,11 @@ fun Queue(
                         val unplayableOffline = !isOnline &&
                             queueDownloads[window.mediaItem.mediaId]?.state != Download.STATE_COMPLETED
                         val content: @Composable () -> Unit = {
+                            val episodePercent by remember(window.mediaItem.mediaId, episodeProgress, playingEpisode) {
+                                derivedStateOf {
+                                    EpisodeProgress.shown(window.mediaItem.mediaId, episodeProgress.value, playingEpisode.value)
+                                }
+                            }
                             Row(
                                 horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier
@@ -915,6 +933,7 @@ fun Queue(
                                     isSelected = false,
                                     isActive = isActive,
                                     isPlaying = isPlaying && isActive,
+                                    episodeProgressPercent = episodePercent,
                                     trailingContent = {
                                         if (inSelectMode) {
                                             Checkbox(

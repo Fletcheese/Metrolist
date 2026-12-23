@@ -88,8 +88,10 @@ import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.SortHeader
 import com.metrolist.music.ui.component.YouTubeListItem
+import com.metrolist.music.ui.component.episodeProgressLabel
 import com.metrolist.music.ui.menu.SongMenu
 import com.metrolist.music.utils.joinByBullet
+import com.metrolist.music.utils.episodeProgressPercent
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
@@ -443,7 +445,8 @@ fun LibraryPodcastsScreen(
                         val subtitle =
                             joinByBullet(
                                 channelName,
-                                makeTimeString(episode.song.duration.toLong() * 1000L),
+                                episodeProgressLabel(episode.song.episodeProgressPercent(), episode.song.duration)
+                                    ?: makeTimeString(episode.song.duration.toLong() * 1000L),
                             )
                         SongListItem(
                             song = episode,

@@ -463,6 +463,15 @@ class MusicService :
         return swap.feedDurationMs.takeIf { swap.translate && it > 0 } ?: swap.toFeed(playerDurationMs)
     }
 
+    /** Row 261: the playing episode's live progress, on the same clock as the saved one. Main thread. */
+    fun playingEpisodeProgress(): EpisodeProgress.Playing? {
+        val metadata = player.currentMediaItem?.metadata?.takeIf { it.isEpisode } ?: return null
+        val position =
+            castConnectionHandler?.takeIf { it.isCasting.value }?.castPosition?.value ?: player.currentPosition
+        val duration = player.duration.takeIf { it != C.TIME_UNSET }?.let { storedDuration(metadata.id, it) } ?: 0L
+        return EpisodeProgress.playing(metadata, storedPosition(metadata.id, position), duration)
+    }
+
     /** Row 258: a stored (feed-time) position of [mediaId] as a position in what will play. */
     private suspend fun playerPosition(
         mediaId: String,
