@@ -61,6 +61,7 @@ class CarRequestsTest {
     // What reached the player's side.
     private val resumed = mutableListOf<String>()
     private val started = mutableListOf<String>()
+    private val singles = mutableListOf<String?>()
     private var playedLoaded = 0
 
     private val songsILike = PlaylistEntity(id = "LPlike", name = "1.\uD83C\uDFC6 Songs I like", bookmarkedAt = LocalDateTime.now())
@@ -84,6 +85,7 @@ class CarRequestsTest {
             links.find(link)?.also { resumed += "${it.id} shuffle=$shuffle" } != null
         }
         callback.prepareQueue = { queue, title, _, shuffle, _ -> started += "$title ${queue.queueSourceKey} shuffle=$shuffle" }
+        callback.playSingleSong = { singles += it.takeIf { queue -> queue.isSingleSong }?.singleSong?.id }
         callback.playLoaded = { playedLoaded++ }
     }
 
@@ -209,6 +211,19 @@ class CarRequestsTest {
         assertEquals(listOf("$AA_QUEUES/$id"), children(AA_QUEUES).map { it.mediaId })
         add(songsILike, "a")
         assertEquals(listOf(MyMusic.MEDIA_ID, "$AA_QUEUES/$id"), children(AA_QUEUES).map { it.mediaId })
+    }
+
+    @Test
+    fun `one song picked in the car or asked for by voice plays in Single songs`() {
+        add(gym, "Zebra Quartz", "Other")
+        val library = LocalDateTime.now()
+        runBlocking(Dispatchers.IO) {
+            listOf("Zebra Quartz", "Other").forEach { database.dao.update(SongEntity(id = it, title = it, inLibrary = library)) }
+        }
+        val requests = listOf(tap("${MusicService.SONG}/Zebra Quartz"), tap("${MusicService.SEARCH}/zebra/Zebra Quartz"), voiceRequest("zebra quartz"))
+        for (request in requests) assertNull(songsSet(request))
+        assertEquals(List<String?>(requests.size) { "Zebra Quartz" }, singles)
+        assertTrue(started.isEmpty() && resumed.isEmpty())
     }
 
     @Test
