@@ -8,6 +8,7 @@ package com.metrolist.music.playback
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Resources
+import android.os.Bundle
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -22,7 +23,9 @@ import com.metrolist.music.constants.AndroidAutoMyMusicPlaylistKey
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Playlist
+import com.metrolist.music.db.entities.AlbumEntity
 import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.db.entities.SongAlbumMap
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queue.PlaylistLink
@@ -227,6 +230,35 @@ class CarRequestsTest {
     }
 
     @Test
+    fun `a song tapped in an album plays in the album's queue`() {
+        addAlbum()
+        // No queue yet: a new one under the album's key, from the tapped song.
+        assertEquals(listOf("a", "b"), songsSet(tap("${MusicService.ALBUM}/MPREb_1/b")))
+        assertEquals(listOf("Night Drive album:MPREb_1 shuffle=false"), started)
+        val id = albumQueue()
+        val tapped = mutableListOf<String?>()
+        callback.resumeLinked = { link, _, shuffle, song ->
+            tapped += "${link.key} $shuffle ${song?.mediaId}"
+            true
+        }
+        assertNull(songsSet(tap("${MusicService.ALBUM}/MPREb_1/b")))
+        assertEquals(listOf<String?>("album:MPREb_1 false b"), tapped)
+        assertEquals(listOf("a", "b"), runBlocking { board.songIds(id) })
+    }
+
+    @Test
+    fun `an album asked for by voice carries on in its queue, shuffled only if asked`() {
+        addAlbum()
+        assertEquals(listOf("a", "b"), songsSet(albumByVoice("play Night Drive")))
+        assertEquals(setOf("a", "b"), songsSet(albumByVoice("shuffle Night Drive"))?.toSet())
+        assertEquals(listOf("Night Drive album:MPREb_1 shuffle=false", "Night Drive album:MPREb_1 shuffle=true"), started)
+        val id = albumQueue()
+        assertNull(songsSet(albumByVoice("play Night Drive")))
+        assertNull(songsSet(albumByVoice("shuffle Night Drive")))
+        assertEquals(listOf("$id shuffle=false", "$id shuffle=true"), resumed)
+    }
+
+    @Test
     fun `only a request that names nothing counts as an empty voice request`() {
         assertEquals("", voiceRequest("").voiceQuery())
         assertEquals("", voiceRequest(null).voiceQuery())
@@ -245,6 +277,30 @@ class CarRequestsTest {
 
     private fun queueOf(playlist: PlaylistEntity, vararg ids: String): String = runBlocking {
         board.startQueue(PlaylistLink.of(playlist).key, playlist.name, ids.map { MediaMetadata(it, it, emptyList(), 100) })
+    }
+
+    private fun addAlbum() = runBlocking(Dispatchers.IO) {
+        val library = LocalDateTime.now()
+        database.dao.insert(AlbumEntity(id = "MPREb_1", title = "Night Drive", songCount = 2, duration = 200))
+        listOf("a", "b").forEachIndexed { index, id ->
+            database.dao.insert(SongEntity(id = id, title = id, albumId = "MPREb_1", inLibrary = library))
+            database.dao.insert(SongAlbumMap(songId = id, albumId = "MPREb_1", index = index))
+        }
+    }
+
+    private fun albumQueue(): String = runBlocking {
+        board.startQueue("album:MPREb_1", "Night Drive", listOf("a", "b").map { MediaMetadata(it, it, emptyList(), 100) })
+    }
+
+    /** Assistant names an album in the request's extras. */
+    private fun albumByVoice(query: String): MediaItem {
+        val extras = Bundle().apply {
+            putString(VoiceQuery.EXTRA_FOCUS, "vnd.android.cursor.item/album")
+            putString(VoiceQuery.EXTRA_ALBUM, "Night Drive")
+        }
+        return MediaItem.Builder()
+            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setSearchQuery(query).setExtras(extras).build())
+            .build()
     }
 
     private fun choose(playlistId: String) = runBlocking<Unit> {

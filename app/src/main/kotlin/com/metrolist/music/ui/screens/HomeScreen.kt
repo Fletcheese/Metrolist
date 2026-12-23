@@ -1620,7 +1620,11 @@ fun HomeScreen(
                                                                                     }
 
                                                                                     is AlbumItem -> {
-                                                                                        playerConnection.playQueue(YouTubeAlbumRadio(item.playlistId), newBoardQueue = true, shuffle = true)
+                                                                                        playerConnection.playPlaylist(
+                                                                                            PlaylistLink.album(item.id, item.playlistId, item.title),
+                                                                                            YouTubeAlbumRadio(item.playlistId),
+                                                                                            shuffle = true,
+                                                                                        )
                                                                                     }
 
                                                                                     is PlaylistItem -> {
@@ -2654,7 +2658,7 @@ fun HomeScreen(
                                                 database.albumWithSongs(luckyItem.id).first()
                                             }
                                         albumWithSongs?.let {
-                                            playerConnection.playQueue(LocalAlbumRadio(it))
+                                            playerConnection.playPlaylist(PlaylistLink.of(it.album), LocalAlbumRadio(it))
                                         }
                                     }
 
@@ -2669,7 +2673,10 @@ fun HomeScreen(
                                     }
 
                                     is AlbumItem -> {
-                                        playerConnection.playQueue(YouTubeAlbumRadio(luckyItem.playlistId))
+                                        playerConnection.playPlaylist(
+                                            PlaylistLink.album(luckyItem.id, luckyItem.playlistId, luckyItem.title),
+                                            YouTubeAlbumRadio(luckyItem.playlistId),
+                                        )
                                     }
 
                                     is ArtistItem -> {

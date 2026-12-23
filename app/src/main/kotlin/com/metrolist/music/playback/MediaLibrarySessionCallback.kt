@@ -971,13 +971,19 @@ constructor(
                     val albumId = path.getOrNull(1) ?: return defaultResult
                     val albumWithSongs = database.albumWithSongs(albumId).first() ?: return defaultResult
                     val songs = albumWithSongs.songs.map { it.toMediaItem() }
-                    playTappedEpisode(songs, songs.indexOfFirst { it.mediaId == songId })
-                    sessionQueue(
-                        ListQueue(title = albumWithSongs.album.title, items = songs, sourceKey = "album:$albumId"),
-                        songs,
-                        albumWithSongs.songs.indexOfFirst { it.id == songId }.takeIf { it != -1 } ?: 0,
-                        startPositionMs,
-                    )
+                    val link = PlaylistLink.of(albumWithSongs.album)
+                    val queue = ListQueue(title = link.title, items = songs, sourceKey = link.key)
+                    if (songId == MusicService.SHUFFLE_ACTION) {
+                        carryOnPlaylist(link, queue, shuffle = true)
+                        if (songs.isEmpty()) return defaultResult
+                        sessionQueue(queue, songs, songs.indices.random(), C.TIME_UNSET, shuffle = true)
+                    } else {
+                        val index = songs.indexOfFirst { it.mediaId == songId }
+                        playTappedEpisode(songs, index)
+                        // No song named (a voice request): on where the album's queue was.
+                        carryOnPlaylist(link, queue, tapped = songs.getOrNull(index))
+                        sessionQueue(queue, songs, index.coerceAtLeast(0), startPositionMs)
+                    }
                 }
 
                 MusicService.PLAYLIST -> {
@@ -1231,7 +1237,7 @@ constructor(
             val albums = database.searchAlbums(voice.name).first()
             VoiceNameMatcher.bestIndex(voice.name, albums.map { it.album.title }, strict = false)?.let { index ->
                 val result = resolveMediaItems(
-                    listOf(MediaItem.Builder().setMediaId("${MusicService.ALBUM}/${albums[index].id}/").build()),
+                    listOf(MediaItem.Builder().setMediaId("${MusicService.ALBUM}/${albums[index].id}/$leaf").build()),
                     0,
                     startPositionMs,
                 )
@@ -1255,7 +1261,7 @@ constructor(
     }
 
     /**
-     * Row 260: Play or Shuffle on a playlist from the car or by voice, or a tap on its song
+     * Row 260: Play or Shuffle on a playlist or album from the car or by voice, or a tap on its song
      * [tapped], goes on in the playlist's queue, as in the app. Returns, doing nothing, if it has none.
      */
     private suspend fun carryOnPlaylist(link: PlaylistLink, queue: Queue, shuffle: Boolean = false, tapped: MediaItem? = null) {

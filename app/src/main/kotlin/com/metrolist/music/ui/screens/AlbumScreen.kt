@@ -80,6 +80,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.db.entities.Album
+import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.ui.component.ClickableArtistText
 import com.metrolist.music.ui.component.IconButton
@@ -337,7 +338,8 @@ fun AlbumScreen(
                             onClick = {
                                 if (!isListenTogetherGuest) {
                                     playerConnection.service.getAutomix(playlistId)
-                                    playerConnection.playQueue(
+                                    playerConnection.playPlaylist(
+                                        PlaylistLink.of(albumWithSongs.album),
                                         LocalAlbumRadio(albumWithSongs),
                                     )
                                 }
@@ -448,8 +450,14 @@ fun AlbumScreen(
                                                 playerConnection.togglePlayPause()
                                             } else {
                                                 playerConnection.service.getAutomix(playlistId)
-                                                playerConnection.playQueue(
-                                                    LocalAlbumRadio(albumWithSongs, startIndex = index),
+                                                playerConnection.playPlaylist(
+                                                    PlaylistLink.of(albumWithSongs.album),
+                                                    // By id: this list may leave out explicit songs or videos.
+                                                    LocalAlbumRadio(
+                                                        albumWithSongs,
+                                                        startIndex = albumWithSongs.songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0),
+                                                    ),
+                                                    atSong = true,
                                                 )
                                             }
                                         }
