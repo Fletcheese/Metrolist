@@ -199,7 +199,6 @@ class AlbumQueuesTest {
     }
 
     @Test
-    fun `the key reaches another device, which finds the same queue`() = runBlocking {
         val id = here.board.startQueue(link.key, "Night Drive", songs("a", "b", "c"))
         here.board.recordPlaybackState(id, 1, "b", 42_000L)
         val (content, hash, playback) = here.board.exportForSync(id)!!
@@ -209,6 +208,7 @@ class AlbumQueuesTest {
         val found = there.links.find(PlaylistLink.album("MPREb_1", null, null))!!
         assertEquals(id, found.id)
         assertEquals(1 to 42_000L, found.currentIndex to found.positionMs)
+        assertEquals(hash, there.board.localContentHash(id))
         // Editing it there keeps the key in what goes back.
         there.board.recordQueueEdit(id, songs("a", "b"), 0, 0L)
         assertEquals(link.key, there.board.exportForSync(id)!!.first.sourceKey)
