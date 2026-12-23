@@ -68,12 +68,14 @@ import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.playback.ExoDownloadService
+import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.playback.queues.YouTubeAlbumRadio
 import com.metrolist.music.ui.component.ListDialog
 import com.metrolist.music.ui.component.Material3MenuGroup
 import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.ui.component.NewAction
 import com.metrolist.music.ui.component.NewActionGrid
+import com.metrolist.music.ui.component.playActions
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.utils.ArtistNameAliases
@@ -281,8 +283,9 @@ fun YouTubeAlbumMenu(
         item {
             NewActionGrid(
                 actions =
-                    listOfNotNull(
-                        if (!isGuest) {
+                    playActions(
+                        isGuest = isGuest,
+                        play =
                             NewAction(
                                 icon = {
                                     Icon(
@@ -295,13 +298,19 @@ fun YouTubeAlbumMenu(
                                 text = stringResource(R.string.play),
                                 onClick = {
                                     onDismiss()
-                                    // FletchTunes (row 235): the radio loads the album by its
-                                    // playlist id, so a stub row's missing songs don't matter.
-                                    if (albumItem.playlistId.isNotBlank()) {
+                                    val loaded = album?.takeIf { it.songs.isNotEmpty() }
+                                    if (loaded != null) {
+                                        // As Play on the album page.
+                                        loaded.album.playlistId?.let(playerConnection.service::getAutomix)
+                                        playerConnection.playQueue(LocalAlbumRadio(loaded))
+                                    } else if (albumItem.playlistId.isNotBlank()) {
+                                        // FletchTunes (row 235): the radio loads the album by its
+                                        // playlist id, so a stub row's missing songs don't matter.
                                         playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
                                     }
                                 },
-                            )
+                            ),
+                        shuffle =
                             NewAction(
                                 icon = {
                                     Icon(
@@ -318,10 +327,8 @@ fun YouTubeAlbumMenu(
                                         playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId), newBoardQueue = true, shuffle = true)
                                     }
                                 },
-                            )
-                        } else {
-                            null
-                        },
+                            ),
+                    ) +
                         NewAction(
                             icon = {
                                 Icon(
@@ -343,7 +350,6 @@ fun YouTubeAlbumMenu(
                                 context.startActivity(Intent.createChooser(intent, null))
                             },
                         ),
-                    ),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
                 columns = if (isGuest) 1 else 3,
             )

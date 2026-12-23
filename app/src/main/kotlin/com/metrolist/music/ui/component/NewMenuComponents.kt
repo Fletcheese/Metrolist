@@ -167,3 +167,7 @@ data class NewAction(
     val backgroundColor: Color = Color.Unspecified,
     val contentColor: Color = Color.Unspecified,
 )
+
+/** Play and Shuffle at the top of a menu. A Listen Together guest, who plays what the host does, gets neither. */
+internal fun playActions(isGuest: Boolean, play: NewAction, shuffle: NewAction): List<NewAction> =
+    if (isGuest) emptyList() else listOf(play, shuffle)

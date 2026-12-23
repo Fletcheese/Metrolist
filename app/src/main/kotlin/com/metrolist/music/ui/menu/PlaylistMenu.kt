@@ -63,6 +63,7 @@ import com.metrolist.music.ui.component.Material3MenuGroup
 import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.ui.component.NewAction
 import com.metrolist.music.ui.component.NewActionGrid
+import com.metrolist.music.ui.component.playActions
 import com.metrolist.music.ui.component.PlaylistListItem
 import com.metrolist.music.ui.component.TextFieldDialog
 import com.metrolist.music.ui.menu.ExportDialog
@@ -74,10 +75,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
-
-/** Play and Shuffle at the top of the menu. A Listen Together guest, who plays what the host does, gets neither. */
-internal fun playlistPlayActions(isGuest: Boolean, play: NewAction, shuffle: NewAction): List<NewAction> =
-    if (isGuest) emptyList() else listOf(play, shuffle)
 
 @Composable
 fun PlaylistMenu(
@@ -321,7 +318,7 @@ fun PlaylistMenu(
         item {
             NewActionGrid(
                 actions =
-                    playlistPlayActions(
+                    playActions(
                         isGuest = isGuest,
                         play =
                             NewAction(

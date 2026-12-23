@@ -78,6 +78,7 @@ import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.ListQueue
+import com.metrolist.music.playback.queues.LocalAlbumRadio
 import com.metrolist.music.ui.component.AlbumListItem
 import com.metrolist.music.ui.component.ListDialog
 import com.metrolist.music.ui.component.ListItem
@@ -85,6 +86,7 @@ import com.metrolist.music.ui.component.Material3MenuGroup
 import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.ui.component.NewAction
 import com.metrolist.music.ui.component.NewActionGrid
+import com.metrolist.music.ui.component.playActions
 import com.metrolist.music.ui.component.SongListItem
 import com.metrolist.music.ui.menu.ExportDialog
 import com.metrolist.music.utils.PlaylistExporter
@@ -110,6 +112,7 @@ fun AlbumMenu(
     val scope = rememberCoroutineScope()
     val libraryAlbum by database.album(originalAlbum.id).collectAsStateWithLifecycle(initialValue = originalAlbum)
     val album = libraryAlbum ?: originalAlbum
+    val albumWithSongs by database.albumWithSongs(originalAlbum.id).collectAsStateWithLifecycle(initialValue = null)
     var songs by remember {
         mutableStateOf(emptyList<Song>())
     }
@@ -298,8 +301,9 @@ fun AlbumMenu(
         item {
             NewActionGrid(
                 actions =
-                    listOfNotNull(
-                        if (!isGuest) {
+                    playActions(
+                        isGuest = isGuest,
+                        play =
                             NewAction(
                                 icon = {
                                     Icon(
@@ -312,17 +316,14 @@ fun AlbumMenu(
                                 text = stringResource(R.string.play),
                                 onClick = {
                                     onDismiss()
-                                    if (songs.isNotEmpty()) {
-                                        playerConnection.playQueue(
-                                            ListQueue(
-                                                title = album.album.title,
-                                                items = songs.map(Song::toMediaItem),
-                                            ),
-                                        )
+                                    // As Play on the album page.
+                                    albumWithSongs?.takeIf { it.songs.isNotEmpty() }?.let {
+                                        it.album.playlistId?.let(playerConnection.service::getAutomix)
+                                        playerConnection.playQueue(LocalAlbumRadio(it))
                                     }
                                 },
-                            )
-
+                            ),
+                        shuffle =
                             NewAction(
                                 icon = {
                                     Icon(
@@ -349,10 +350,8 @@ fun AlbumMenu(
                                         )
                                     }
                                 },
-                            )
-                        } else {
-                            null
-                        },
+                            ),
+                    ) +
                         NewAction(
                             icon = {
                                 Icon(
@@ -374,7 +373,6 @@ fun AlbumMenu(
                                 context.startActivity(Intent.createChooser(intent, null))
                             },
                         ),
-                    ),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
                 columns = if (isGuest) 1 else 3,
             )
