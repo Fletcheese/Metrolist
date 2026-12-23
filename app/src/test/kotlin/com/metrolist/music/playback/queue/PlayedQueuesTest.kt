@@ -20,11 +20,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,10 +48,18 @@ class PlayedQueuesTest {
                 private val files = File(super.getFilesDir(), name).apply { mkdirs() }
 
                 override fun getFilesDir() = files
+
+                override fun getNoBackupFilesDir() = File(files, "no_backup").apply { mkdirs() }
             }
         val database = Room.inMemoryDatabaseBuilder(context, InternalDatabase::class.java).build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val board = QueueBoard(database.queueDao, database.dao, scope, context)
+
+        /** The app started again on the same device. */
+        fun restarted() = QueueBoard(database.queueDao, database.dao, scope, context)
+
+        /** Lets the check a sync starts finish: marks are shared here, so it would see later ones. */
+        suspend fun settle() = scope.coroutineContext.job.children.forEach { it.join() }
 
         suspend fun queue(id: String) = database.queueDao.getQueueOnce(id)!!
 
@@ -72,7 +82,6 @@ class PlayedQueuesTest {
         phone = Device("phone")
         tablet = Device("tablet")
         phone.board.releaseSweep()
-        // The tablet's own sweep stays held: marks are shared here, so it would race what sync does.
     }
 
     @After
@@ -128,7 +137,10 @@ class PlayedQueuesTest {
     fun `an episode part-way here stays, and keeps its place, though YouTube says played`() = runBlocking {
         val lex = episode("lex507").copy(duration = -1)
         val id = board.startQueue(null, "One", listOf(lex) + episodes("p1b", "p1c"))
-        youtube("lex507" to 100, "p1b" to 100)
+        EpisodeResumeHints.rememberHosting("lex507", byPublisher = true)
+        // p1b: not known who holds it. The mark on Lex's ad-free upload says nothing of the episode.
+        youtubeSays("lex507" to 100, "p1b" to 100)
+        youtube("lexUpload" to 100)
         phone.savePosition("lex507", 987_000L)
         phone.savePosition("p1b", 1_800_000L)
         board.sweepPlayed("test")
@@ -138,10 +150,35 @@ class PlayedQueuesTest {
         assertEquals(987_000L, withContext(Dispatchers.IO) { phone.database.dao.getPlaybackPosition("lex507") })
         assertTrue(board.playedInQueues().isEmpty())
         assertEquals(listOf("lex507", "p1b"), board.keptInQueues().map { it.episodeId })
+        assertEquals(listOf("p1b"), board.hostUnknown())
         // Finished or marked here, it goes.
         finish("lex507")
         board.sweepPlayed("test")
         assertEquals(listOf("p1b", "p1c"), board.songIds(id))
+    }
+
+    @Test
+    fun `one YouTube holds goes when it was finished there, though it was started here`() = runBlocking {
+        val id = board.startQueue(null, "One", episodes("p5a", "p5b", "p5c"))
+        phone.savePosition("p5a", 987_000L)
+        phone.savePosition("p5b", 987_000L)
+        youtube("p5a" to 100, "p5b" to 60)
+        board.sweepPlayed("test")
+        assertEquals(listOf("p5b", "p5c"), board.songIds(id))
+        // Started again here, it stays, from the top.
+        val again = board.startQueue(null, "Two", episodes("p5a"))
+        assertEquals(setOf("p5a"), board.keepPlayed(listOf("p5a")))
+        phone.savePosition("p5a", 60_000L)
+        board.sweepPlayed("test")
+        assertEquals(listOf("p5a"), board.songIds(again))
+    }
+
+    @Test
+    fun `who holds a part-way episode is asked for even if it is in no queue`() = runBlocking {
+        board.archive(board.startQueue(null, "Old", episodes("p6a", "p6b")))
+        youtubeSays("p6a" to 100, "p6b" to 100)
+        phone.savePosition("p6a", 987_000L)
+        assertEquals(listOf("p6a"), board.hostUnknown())
     }
 
     /** The tablet has no position for what he is part-way through on the phone. */
@@ -170,7 +207,7 @@ class PlayedQueuesTest {
         val id = shared("p3a", "p3b")
         board.appendSongs(id, episodes("p3new"))
         phone.savePosition("p3a", 987_000L)
-        youtube("p3a" to 100)
+        tablet.savePosition("p3a", 3_600_000L)
         tablet.board.releaseSweep()
         tablet.board.sweepPlayed("test")
         assertEquals(listOf("p3b"), tablet.board.songIds(id))
@@ -241,19 +278,80 @@ class PlayedQueuesTest {
     @Test
     fun `the first clear-out only lists until it is released`() = runBlocking {
         val held = Device("new")
-        val id = held.board.startQueue(null, "One", episodes("w7a", "w7b"))
-        finish("w7a")
+        val id = held.board.startQueue(null, "One", episodes("w7a", "w7b", "w7c", "w7d"))
+        youtube("w7a" to 100)
+        held.savePosition("w7b", 3_600_000L)
+        // Again and again, and after a restart or an update of the app.
+        repeat(3) { held.board.sweepPlayed("test") }
+        held.restarted().sweepPlayed("test")
+        assertFalse(held.restarted().sweepReleased())
+        assertEquals(listOf("w7a", "w7b", "w7c", "w7d"), held.board.songIds(id))
+        val listed = held.board.playedInQueues()
+        assertEquals(listOf("w7a", "w7b"), listed.map { it.episodeId })
+        assertEquals(listOf("One", false), listOf(listed.first().queueTitle, listed.first().loaded))
+        // One finished meanwhile goes at once, also where it was missed at first.
+        held.board.dropEpisodes(mapOf("w7c" to "finished"), "test")
+        finish("w7d")
         held.board.sweepPlayed("test")
         assertEquals(listOf("w7a", "w7b"), held.board.songIds(id))
-        val listed = held.board.playedInQueues().single()
-        assertEquals(listOf("w7a", "One", false), listOf(listed.episodeId, listed.queueTitle, listed.loaded))
-        // One finished meanwhile goes at once.
-        held.board.dropEpisodes(mapOf("w7b" to "finished"), "test")
-        assertEquals(listOf("w7a"), held.board.songIds(id))
-        held.board.releaseSweep()
-        held.board.sweepPlayed("test")
+        assertTrue(held.board.releaseSweep())
+        held.restarted().sweepPlayed("test")
         assertTrue(held.board.songIds(id).isEmpty())
         held.close()
+    }
+
+    @Test
+    fun `while held, the queue in the player is not asked to drop them either`() = runBlocking {
+        val held = Device("new2")
+        held.board.startQueue(null, "One", episodes("h1a", "h1b", "h1c"))
+        held.board.playerAttached = true
+        held.board.loadedSongId = "h1c"
+        youtube("h1a" to 100)
+        finish("h1b")
+        val asked = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(10_000) { held.board.loadedDrops.first() } }
+        held.board.sweepPlayed("test")
+        assertEquals(setOf("h1b"), asked.await().keys)
+        held.close()
+    }
+
+    @Test
+    fun `while held, putting an episode in Podcasts takes out only what was finished in the app`() = runBlocking {
+        val held = Device("new3")
+        listOf("h2a", "h2b", "h2c").forEach { held.board.putInPodcastQueue(episode(it), "Podcasts") }
+        youtube("h2a" to 100)
+        finish("h2b")
+        val songs = held.board.putInPodcastQueue(episode("h2d"), "Podcasts").first.map { it.id }
+        assertEquals(setOf("h2a", "h2c", "h2d"), songs.toSet())
+        held.board.releaseSweep()
+        assertEquals(setOf("h2c", "h2d"), held.board.putInPodcastQueue(episode("h2d"), "Podcasts").first.map { it.id }.toSet())
+        held.close()
+    }
+
+    @Test
+    fun `a held device sends no removal, by a check, a merge or an edit`() = runBlocking {
+        val id = shared("h3a", "h3b", "h3c")
+        youtube("h3a" to 100)
+        val before = tablet.board.localContentHash(id)
+        tablet.board.sweepPlayed("sync")
+        assertEquals(before, tablet.board.localContentHash(id))
+        val content = sent(tablet, id, 1).content!!
+        assertEquals(listOf("h3a", "h3b", "h3c"), content.songs.map { it.id })
+        assertNull(content.playedDrops)
+        // He takes one out himself: an ordinary edit, not a played episode for others to drop.
+        tablet.board.recordQueueEdit(id, episodes("h3b", "h3c"), 0, 0L)
+        assertNull(sent(tablet, id, 2).content!!.playedDrops)
+
+        // The Podcasts queue, changed on both.
+        board.putInPodcastQueue(episode("h3p"), "Podcasts")
+        assertTrue(tablet.board.applyRemote(sent(phone, PodcastQueue.ID, 1)))
+        tablet.settle()
+        board.putInPodcastQueue(episode("h3q"), "Podcasts")
+        val remote = sent(phone, PodcastQueue.ID, 2)
+        tablet.board.putInPodcastQueue(episode("h3r"), "Podcasts")
+        youtube("h3p" to 100, "h3q" to 100)
+        assertTrue(tablet.board.applyPodcastMerge(remote))
+        tablet.settle()
+        assertEquals(setOf("h3p", "h3q", "h3r"), tablet.board.songIds(PodcastQueue.ID).toSet())
     }
 
     // --- what stays as it was ---
@@ -328,6 +426,7 @@ class PlayedQueuesTest {
     private suspend fun shared(vararg ids: String): String {
         val id = board.startQueue(null, "Shared", episodes(*ids))
         assertTrue(tablet.board.applyRemote(sent(phone, id, 1)))
+        tablet.settle()
         return id
     }
 

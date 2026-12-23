@@ -8,6 +8,7 @@ package com.metrolist.music.playback.queue
 import androidx.media3.common.MediaItem
 import com.metrolist.music.utils.EpisodeMarks
 import kotlinx.serialization.Serializable
+import timber.log.Timber
 import java.io.File
 
 /*
@@ -172,35 +173,22 @@ fun withEpisodeBack(
 }
 
 /**
- * Holds the first clear-out of the queues for [HOLD_MS] after this build first runs, so that what
- * it would remove can be read (logcat, or PlayedEpisodesDebugReceiver) before it does. Episodes
- * finished or marked watched from then on leave at once: this only holds the ones already played.
+ * Holds the first clear-out of the queues until it is released by hand on this device
+ * (PlayedEpisodesDebugReceiver), so that what it would remove is read before it does. It never
+ * opens by itself: [file] exists once it was released, whatever restarts and app updates come
+ * between. Episodes finished or marked watched in the app still leave at once: this holds the ones
+ * that only YouTube or an old saved position says are played.
  */
-class PlayedSweepGate(private val file: File, private val now: () -> Long = System::currentTimeMillis) {
-    /** When the clear-out may start; the first call sets it. */
+class PlayedSweepGate(private val file: File) {
+    fun isOpen(): Boolean = file.exists()
+
+    /** False if that could not be saved: then it is still held. */
     @Synchronized
-    fun opensAt(): Long {
-        runCatching { file.readText().trim().toLong() }.getOrNull()?.let { return it }
-        return write(now() + HOLD_MS)
-    }
-
-    fun isOpen(): Boolean = now() >= opensAt()
-
-    /** Starts it now. */
-    @Synchronized
-    fun release() {
-        write(now())
-    }
-
-    private fun write(at: Long): Long {
+    fun release(): Boolean {
         runCatching {
             file.parentFile?.mkdirs()
-            file.writeText(at.toString())
-        }
-        return at
-    }
-
-    companion object {
-        const val HOLD_MS = 24 * 60 * 60_000L
+            file.writeText(System.currentTimeMillis().toString())
+        }.onFailure { Timber.tag("PlayedEpisodes").e(it, "Could not release the first clear-out") }
+        return isOpen()
     }
 }

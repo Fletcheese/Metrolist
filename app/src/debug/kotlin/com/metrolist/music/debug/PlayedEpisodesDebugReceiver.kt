@@ -18,19 +18,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Date
 import javax.inject.Inject
 
 /**
  * Debug builds only (row 252): lists, from a computer over adb, the played episodes the next
- * clear-out would take out of the queues, and lets the first one start before its day is up. Only
+ * clear-out would take out of the queues, and releases the first one, which waits for that. Only
  * the adb shell can send it (it needs android.permission.DUMP). Results go to logcat under the tag
  * FT_PLAYED.
  *
  *   adb shell am broadcast -n com.metrolist.music.debug/com.metrolist.music.debug.PlayedEpisodesDebugReceiver
  *     lists them, and the episodes still to be reported to YouTube. Changes nothing.
  *   ... --ez release true
- *     lists them, then takes them out.
+ *     lists them, then takes them out, and lets later ones go by themselves on this device.
  */
 @AndroidEntryPoint
 class PlayedEpisodesDebugReceiver : BroadcastReceiver() {
@@ -50,10 +49,8 @@ class PlayedEpisodesDebugReceiver : BroadcastReceiver() {
                     delay(250)
                     waited += 250
                 }
-                // Both read before YouTube is asked: its answers can start a clear-out once that is due.
-                val opensAt = queueBoard.sweepOpensAt()
                 val lists = checkQueuedEpisodesOnYouTube(queueBoard)
-                Log.i(TAG, "signedIn=${YouTube.cookie != null}, $lists YouTube lists read; clear-out from ${Date(opensAt)}")
+                Log.i(TAG, "signedIn=${YouTube.cookie != null}, $lists YouTube lists read; first clear-out ${if (queueBoard.sweepReleased()) "released" else "HELD, nothing goes until released"}")
                 val played = queueBoard.playedInQueues()
                 Log.i(TAG, "${played.size} played episode(s) in queues")
                 played.forEach {
@@ -64,9 +61,12 @@ class PlayedEpisodesDebugReceiver : BroadcastReceiver() {
                 kept.forEach { Log.i(TAG, "  stays: ${it.episodeId} \"${it.episodeTitle}\" in \"${it.queueTitle}\": ${it.reason}") }
                 watchedReporter.pending().forEach { Log.i(TAG, "  to report: ${it.videoId} for ${it.episodeId}, ${it.failures} failure(s)") }
                 if (intent.getBooleanExtra("release", false)) {
-                    queueBoard.releaseSweep()
-                    queueBoard.sweepPlayed("released over adb")
-                    Log.i(TAG, "released: ${queueBoard.playedInQueues().size} left")
+                    if (queueBoard.releaseSweep()) {
+                        queueBoard.sweepPlayed("released over adb")
+                        Log.i(TAG, "released: ${queueBoard.playedInQueues().size} left")
+                    } else {
+                        Log.e(TAG, "could not save the release: still held")
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "failed", e)

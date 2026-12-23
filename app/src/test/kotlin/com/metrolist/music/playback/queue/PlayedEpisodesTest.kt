@@ -128,18 +128,20 @@ class PlayedEpisodesTest {
     // --- the first clear-out ---
 
     @Test
-    fun `the first clear-out waits a day, over restarts, or until released`() {
-        var now = 1_000_000L
-        val file = folder.root.resolve("gate")
-        assertFalse(PlayedSweepGate(file) { now }.isOpen())
-        now += PlayedSweepGate.HOLD_MS - 1
-        assertFalse(PlayedSweepGate(file) { now }.isOpen())
-        now += 1
-        assertTrue(PlayedSweepGate(file) { now }.isOpen())
+    fun `the first clear-out waits until released, over restarts, however long that takes`() {
+        val file = folder.root.resolve("dir/gate")
+        // Asking is not releasing, and leaves nothing behind that could count as it.
+        repeat(3) { assertFalse(PlayedSweepGate(file).isOpen()) }
+        assertFalse(file.exists())
+        assertTrue(PlayedSweepGate(file).release())
+        assertTrue(PlayedSweepGate(file).isOpen())
+    }
 
-        val other = PlayedSweepGate(folder.root.resolve("other")) { now }
-        assertFalse(other.isOpen())
-        other.release()
-        assertTrue(other.isOpen())
+    @Test
+    fun `a release that could not be saved does not count`() {
+        // A file where the folder should be.
+        val gate = PlayedSweepGate(folder.newFile("blocked").resolve("gate"))
+        assertFalse(gate.release())
+        assertFalse(gate.isOpen())
     }
 }

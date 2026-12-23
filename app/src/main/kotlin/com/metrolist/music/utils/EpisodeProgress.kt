@@ -19,9 +19,10 @@ import com.metrolist.music.playback.queue.PodcastQueue
  * played (its progress is then 100), when it played to its end here, or when it was marked watched
  * ([EpisodeMarks]). However far along it is otherwise, it is part-played and stays.
  *
- * YouTube's "Played" does not count while the position saved here is part-way: older builds made
- * YouTube show podcast-feed episodes as played after half a minute, and an episode he is part-way
- * through is one he wants to finish. Taking an episode out of the queues needs more still, see
+ * YouTube's "Played" counts for a video YouTube holds itself, however far it got here: whichever is
+ * further along. For a podcast-feed episode, or while it is not known which it is, it does not count
+ * while the position saved here is part-way: older builds made YouTube show those as played after
+ * half a minute, and an episode he is part-way through is one he wants to finish. Taking an episode out of the queues needs more still, see
  * QueueBoard.playedForRemoval.
  */
 object EpisodeProgress {
@@ -38,17 +39,19 @@ object EpisodeProgress {
      * @param localPositionMs the saved local playback position in milliseconds.
      * @param durationSeconds the episode length in seconds (YouTube's or the local row's).
      * @param mark what was done with the episode here ([EpisodeMarks]), which settles played or not.
+     * @param onYouTube the episode is known to be a video YouTube holds, so its "Played" is right.
      */
     fun percent(
         youtubePercent: Int?,
         localPositionMs: Long?,
         durationSeconds: Int?,
         mark: EpisodeMarks.State? = null,
+        onYouTube: Boolean = false,
     ): Int? {
         if (mark == EpisodeMarks.State.FINISHED) return PLAYED_PERCENT
         val local = localPercent(localPositionMs, durationSeconds)
         val youtube =
-            youtubePercent?.coerceIn(0, PLAYED_PERCENT)?.takeUnless { isPlayed(it) && isPartWay(localPositionMs, durationSeconds) }
+            youtubePercent?.coerceIn(0, PLAYED_PERCENT)?.takeUnless { !onYouTube && isPlayed(it) && isPartWay(localPositionMs, durationSeconds) }
         if (mark == EpisodeMarks.State.KEPT) {
             // Being listened to again: YouTube's "Played" is from the last time.
             return listOfNotNull(youtube?.takeIf { it < PLAYED_PERCENT }, local?.coerceAtMost(MAX_UNPLAYED)).maxOrNull()
@@ -147,6 +150,7 @@ object EpisodeProgress {
         episodes: List<Ref>,
         local: List<EpisodePosition>,
         mark: (String) -> EpisodeMarks.State? = EpisodeMarks::state,
+        onYouTube: (String) -> Boolean = EpisodeResumeHints::isOnYouTube,
     ): Map<String, Int> {
         val byId = local.associateBy { it.id }
         return episodes
@@ -158,6 +162,7 @@ object EpisodeProgress {
                     // The stored length first: a finished episode is saved at exactly that length.
                     durationSeconds = row?.duration?.takeIf { it > 0 } ?: episode.durationSeconds,
                     mark = mark(episode.id),
+                    onYouTube = onYouTube(episode.id),
                 )?.let { episode.id to it }
             }.toMap()
     }

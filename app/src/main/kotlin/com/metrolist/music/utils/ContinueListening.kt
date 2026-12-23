@@ -42,6 +42,7 @@ object ContinueListening {
         youtube: List<SongItem>,
         youtubeHint: (String) -> Int? = { null },
         mark: (String) -> EpisodeMarks.State? = EpisodeMarks::state,
+        onYouTube: (String) -> Boolean = EpisodeResumeHints::isOnYouTube,
         limit: Int = LIMIT,
     ): List<Entry> {
         val youtubeById = youtube.associateBy { it.id }
@@ -57,6 +58,7 @@ object ContinueListening {
                             localPositionMs = row.playbackPosition,
                             durationSeconds = row.duration.takeIf { it > 0 } ?: feedItem?.duration,
                             mark = mark(row.id),
+                            onYouTube = onYouTube(row.id),
                         ) ?: 0
                     if (EpisodeProgress.isPlayed(percent)) null else row to Entry(row.toSongItem(feedItem), percent)
                 }.partition { (row, _) -> row.lastPlayed != null }

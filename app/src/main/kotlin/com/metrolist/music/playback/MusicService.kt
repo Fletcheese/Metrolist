@@ -1687,7 +1687,11 @@ class MusicService :
         }
         // Lengths the ad-free lookups already found, for feed episodes stored without one.
         applicationScope.launch(Dispatchers.IO + SilentHandler) {
-            adFreeSource.feedLengths().forEach { (id, seconds) -> database.fillEpisodeDuration(id, seconds) }
+            adFreeSource.feedLengths().forEach { (id, seconds) ->
+                // Known to be a feed episode, so YouTube need not be asked.
+                EpisodeResumeHints.rememberHosting(id, byPublisher = true)
+                database.fillEpisodeDuration(id, seconds)
+            }
         }
         applicationScope.launch {
             delay(20.seconds)
@@ -3529,9 +3533,8 @@ class MusicService :
                     durationMs = playerFeedDuration()
                 }
                 if (player.currentMediaItem?.mediaId != episodeId) return@withContext
-                val merged = EpisodeProgress.percent(youtubePercent, savedPosition, durationMs?.let { (it / 1000).toInt() }, mark)
+                val merged = EpisodeProgress.percent(youtubePercent, savedPosition, durationMs?.let { (it / 1000).toInt() }, mark, EpisodeResumeHints.isOnYouTube(episodeId))
                 if (EpisodeProgress.isPlayed(merged) || (savedPosition != null && durationMs != null && savedPosition >= durationMs - 5_000L)) {
-                    // A part-way position here outranks YouTube's "Played" (EpisodeProgress), so this is a finished one.
                     Timber.tag(TAG).d("Episode $episodeId already played ($merged%); playing from the start")
                     return@withContext
                 }

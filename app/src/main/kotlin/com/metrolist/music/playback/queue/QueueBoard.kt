@@ -114,7 +114,8 @@ class QueueBoard @Inject constructor(
     /** Row 252: the song in the player, playing or paused. As an episode it is never taken out of a queue. */
     @Volatile var loadedSongId: String? = null
 
-    private val sweepGate = PlayedSweepGate(File(context.filesDir, "played_sweep_from"))
+    // Not in a backup: a phone set up from one has not been released.
+    private val sweepGate = PlayedSweepGate(File(context.noBackupFilesDir, "played_sweep_released"))
 
     private val _loadedDrops = MutableSharedFlow<Map<String, String>>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -683,7 +684,7 @@ class QueueBoard @Inject constructor(
             val row = rows[id]
             val youtube = EpisodeResumeHints.youtubePercent(id)
             val mark = EpisodeMarks.state(id)
-            if (!EpisodeProgress.isPlayed(EpisodeProgress.percent(youtube, row?.playbackPosition, row?.duration, mark))) continue
+            if (!EpisodeProgress.isPlayed(EpisodeProgress.percent(youtube, row?.playbackPosition, row?.duration, mark, EpisodeResumeHints.isOnYouTube(id)))) continue
             played[id] = when {
                 mark == EpisodeMarks.State.FINISHED -> "finished or marked watched in FletchTunes"
                 EpisodeProgress.isPlayed(youtube) -> "YouTube shows it as played"
@@ -699,10 +700,16 @@ class QueueBoard @Inject constructor(
      * an episode that is part-way on another. Where only YouTube says "Played", it is believed for a
      * video YouTube holds, never for a podcast-feed episode (older builds had YouTube show those as
      * played after half a minute), nor while it is not known which it is.
+     *
+     * Until the first clear-out is released on this device ([sweepGate]) only the ones finished or
+     * marked watched in the app, so nothing else is taken out here or sent to another device.
+     * [evenHeld] has them all, for listing.
      */
-    private suspend fun playedForRemoval(songIds: Collection<String>): Map<String, String> {
+    private suspend fun playedForRemoval(songIds: Collection<String>, evenHeld: Boolean = false): Map<String, String> {
         val played = playedEpisodes(songIds)
-        return played - keptDespiteYouTube(played.keys).keys
+        val removable = played - keptDespiteYouTube(played.keys).keys
+        if (evenHeld || sweepGate.isOpen()) return removable
+        return removable.filterKeys { EpisodeMarks.state(it) == EpisodeMarks.State.FINISHED }
     }
 
     /** Of [episodeIds], those only YouTube says are played and that stay in the queues, with why. */
@@ -717,9 +724,9 @@ class QueueBoard @Inject constructor(
             kept[id] = when {
                 mark == EpisodeMarks.State.FINISHED -> continue
                 mark == EpisodeMarks.State.KEPT -> "started or queued again since"
+                EpisodeResumeHints.isOnYouTube(id) -> continue // Finished there, however far it got here.
                 EpisodeProgress.isPartWay(row?.playbackPosition, row?.duration) -> "part-way here, at ${row?.playbackPosition?.div(1000)} s"
                 startedHere -> continue // At its end here too.
-                EpisodeResumeHints.isPublisherHosted(id) == false -> continue
                 EpisodeResumeHints.isPublisherHosted(id) == true -> "a podcast-feed episode, which YouTube can show as played too early"
                 else -> HOST_UNKNOWN
             }
@@ -740,36 +747,49 @@ class QueueBoard @Inject constructor(
         }
     }
 
-    /** The queued episodes whose removal waits on knowing whether YouTube or a publisher holds them. */
-    suspend fun hostUnknown(): List<String> = keptInQueues().filter { it.reason == HOST_UNKNOWN }.map { it.episodeId }.distinct()
+    /**
+     * The episodes YouTube shows as played for which it matters, and is not known, whether YouTube or
+     * a publisher holds them: the queued ones first, then the ones part-way here.
+     */
+    suspend fun hostUnknown(): List<String> = withContext(Dispatchers.IO) {
+        val asked = { id: String -> EpisodeResumeHints.isPublisherHosted(id) == null && EpisodeMarks.state(id) != EpisodeMarks.State.KEPT }
+        val queued = keptInQueues().map { it.episodeId }.filter(asked)
+        val partWay = EpisodeResumeHints.playedOnYouTube().filter { asked(it) && EpisodeMarks.state(it) != EpisodeMarks.State.FINISHED }
+            .chunked(QUERY_IDS).flatMap { databaseDao.episodePositions(it).first() }
+            .filter { EpisodeProgress.isPartWay(it.playbackPosition, it.duration) }.map { it.id }
+        (queued + partWay).distinct()
+    }
 
-    /** Every played episode in a queue that is not archived: what [sweepPlayed] takes out. Changes nothing. */
+    /**
+     * Every played episode in a queue that is not archived: what [sweepPlayed] takes out, or would
+     * once it is released. Changes nothing.
+     */
     suspend fun playedInQueues(): List<PlayedInQueue> = withContext(Dispatchers.IO) {
         mutex.withLock {
             queueDao.allQueuesOnce().filter { !it.archived }.flatMap { queue ->
-                playedForRemoval(queueDao.getSongMapsOnce(queue.id).map { it.songId }).map { (id, reason) ->
+                playedForRemoval(queueDao.getSongMapsOnce(queue.id).map { it.songId }, evenHeld = true).map { (id, reason) ->
                     PlayedInQueue(queue.id, queue.title, id, databaseDao.song(id).first()?.song?.title ?: id, reason, id == loadedSongId)
                 }
             }
         }
     }
 
-    /** When the first clear-out may start (see [PlayedSweepGate]). */
-    fun sweepOpensAt(): Long = sweepGate.opensAt()
+    /** Whether the first clear-out was released on this device (see [PlayedSweepGate]). */
+    fun sweepReleased(): Boolean = sweepGate.isOpen()
 
-    fun releaseSweep() = sweepGate.release()
+    fun releaseSweep(): Boolean = sweepGate.release()
 
     /**
      * Takes every played episode out of every queue that is not archived, but never the one in the
-     * player. The queue in the player is left to MusicService ([loadedDrops]). Until [sweepGate]
-     * opens it only logs what it would do.
+     * player. The queue in the player is left to MusicService ([loadedDrops]). Until it is
+     * released on this device ([sweepGate]) it takes out only what was finished or marked watched in
+     * the app, and logs the rest.
      */
     suspend fun sweepPlayed(trigger: String) = withContext(Dispatchers.IO) {
         if (!sweepGate.isOpen()) {
-            playedInQueues().forEach {
-                Timber.tag(PLAYED_TAG).i("Would remove ${it.episodeId} \"${it.episodeTitle}\" from queue \"${it.queueTitle}\": ${it.reason}${if (it.loaded) " (loaded now, so when playback moves on)" else ""}")
+            playedInQueues().filter { EpisodeMarks.state(it.episodeId) != EpisodeMarks.State.FINISHED }.forEach {
+                Timber.tag(PLAYED_TAG).i("Would remove ${it.episodeId} \"${it.episodeTitle}\" from queue \"${it.queueTitle}\": ${it.reason}${if (it.loaded) " (loaded now, so when playback moves on)" else ""}; held until released")
             }
-            return@withContext
         }
         mutex.withLock {
             for (queue in queueDao.allQueuesOnce()) {
@@ -994,7 +1014,9 @@ class QueueBoard @Inject constructor(
                 when (EpisodeMarks.state(id).takeIf { id != loadedSongId } ?: EpisodeMarks.State.KEPT.takeIf { id == loadedSongId }) {
                     EpisodeMarks.State.KEPT -> false
                     EpisodeMarks.State.FINISHED -> true
-                    else -> !EpisodeProgress.isPartWay(row?.playbackPosition, row?.duration)
+                    else ->
+                        !EpisodeProgress.isPartWay(row?.playbackPosition, row?.duration) ||
+                            EpisodeResumeHints.isOnYouTube(id) && EpisodeProgress.isPlayed(EpisodeResumeHints.youtubePercent(id))
                 }
             }.associateWith { "played, says another device" }
     }

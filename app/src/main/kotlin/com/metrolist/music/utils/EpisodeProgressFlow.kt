@@ -28,7 +28,9 @@ fun MusicDatabase.episodeProgress(episodes: List<EpisodeProgress.Ref>): Flow<Map
     return if (episodes.isEmpty()) {
         flowOf(emptyMap())
     } else {
-        combine(episodePositions(episodes.map { it.id }), EpisodeMarks.version) { rows, _ -> EpisodeProgress.merge(episodes, rows) }
+        combine(episodePositions(episodes.map { it.id }), EpisodeMarks.version, EpisodeResumeHints.version) { rows, _, _ ->
+            EpisodeProgress.merge(episodes, rows)
+        }.distinctUntilChanged()
     }
 }
 
@@ -51,7 +53,7 @@ fun MusicDatabase.queueEpisodeProgress(items: List<MediaMetadata>): Flow<Map<Str
 /** FletchTunes (row 261): merged progress of a stored episode, or null for a song. */
 fun SongEntity.episodeProgressPercent(): Int? =
     if (isEpisode) {
-        EpisodeProgress.percent(EpisodeResumeHints.youtubePercent(id), playbackPosition, duration, EpisodeMarks.state(id))
+        EpisodeProgress.percent(EpisodeResumeHints.youtubePercent(id), playbackPosition, duration, EpisodeMarks.state(id), EpisodeResumeHints.isOnYouTube(id))
     } else {
         null
     }
@@ -82,10 +84,16 @@ object EpisodeResumeHints {
 
     fun youtubePercent(episodeId: String): Int? = youtubePercent[episodeId]
 
+    /** The episodes YouTube shows as played, of those seen. */
+    fun playedOnYouTube(): List<String> = youtubePercent.filterValues { EpisodeProgress.isPlayed(it) }.keys.toList()
+
     private val publisherHosted = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     /** Whether [episodeId] is a podcast-feed episode, or null if YouTube has not been asked (row 252). */
     fun isPublisherHosted(episodeId: String): Boolean? = publisherHosted[episodeId]
+
+    /** Whether [episodeId] is known to be a video YouTube holds itself. */
+    fun isOnYouTube(episodeId: String): Boolean = publisherHosted[episodeId] == false
 
     fun rememberHosting(
         episodeId: String,

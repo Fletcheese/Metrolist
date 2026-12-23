@@ -87,6 +87,8 @@ class ContinueListeningTest {
         val picked = ContinueListening.pick(rows, listOf(feed("507", 100, durationSeconds = null), feed("noLength", 100, durationSeconds = null)))
         assertEquals(listOf("507", "noLength"), ids(picked))
         assertEquals(listOf(10, 0), picked.map { it.percent })
+        // A video YouTube holds, finished there.
+        assertEquals(listOf("noLength"), ids(ContinueListening.pick(rows, listOf(feed("507", 100)), onYouTube = { it == "507" })))
     }
 
     @Test

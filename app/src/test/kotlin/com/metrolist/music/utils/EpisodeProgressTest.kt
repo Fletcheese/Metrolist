@@ -51,6 +51,19 @@ class EpisodeProgressTest {
         assertEquals(60, EpisodeProgress.percent(60, 987_000L, 9626))
     }
 
+    /** "Whichever is further along", for a video YouTube holds: its "Played" is right. */
+    @Test
+    fun youtubePlayedOutranksAPartWayPositionForItsOwnVideos() {
+        assertEquals(100, EpisodeProgress.percent(100, 987_000L, 9626, onYouTube = true))
+        assertEquals(100, EpisodeProgress.percent(100, 987_000L, -1, onYouTube = true))
+        assertEquals(60, EpisodeProgress.percent(60, 987_000L, 9626, onYouTube = true))
+        // Started again since it was played.
+        assertEquals(10, EpisodeProgress.percent(100, 987_000L, 9626, EpisodeMarks.State.KEPT, onYouTube = true))
+        val rows = listOf(EpisodePosition("feed", 987_000L, 9626), EpisodePosition("video", 987_000L, 9626))
+        val refs = rows.map { EpisodeProgress.Ref(it.id, 100, null) }
+        assertEquals(mapOf("feed" to 10, "video" to 100), EpisodeProgress.merge(refs, rows, mark = { null }, onYouTube = { it == "video" }))
+    }
+
     @Test
     fun partWayIsStartedAndNotInTheLastSeconds() {
         assertFalse(EpisodeProgress.isPartWay(null, 3600))
