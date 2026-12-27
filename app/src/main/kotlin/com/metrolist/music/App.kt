@@ -37,6 +37,7 @@ import com.metrolist.music.constants.*
 import com.metrolist.music.di.ApplicationScope
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.extensions.toInetSocketAddress
+import com.metrolist.music.logging.AppLog
 import com.metrolist.music.utils.CrashHandler
 import com.metrolist.music.utils.ArtistNameAliases
 import com.metrolist.music.utils.InnerTubeXPlayer
@@ -127,6 +128,9 @@ class App :
     private fun initializeApp() {
         if (appInitialized) return
         appInitialized = true
+
+        // First, so that it sees the rest of the start. Release builds keep no log.
+        if (BuildConfig.DEBUG) AppLog.install(this)
 
         ArtistNameAliases.initialize(this)
         com.metrolist.music.utils.EpisodeMarks.attach(File(filesDir, "episode_marks.json"))

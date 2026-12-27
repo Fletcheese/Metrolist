@@ -28,6 +28,8 @@ Queues, the scaled-down app, offline mode and the first battery fixes are in use
 
 **Battery.** Screen-off playback does less work: the player wakes less often, volume normalisation is cheaper, the lock screen isn't sent a position update every 3 seconds, and screens stop polling while they're hidden. A crash on every reboot before the phone was first unlocked is fixed.
 
+**A log for finding faults.** Debug builds keep their own log on the phone (`logging/`): each start step by step, what the car asked for and how it was answered, button presses, crashes and why Android last closed the app. It holds 100 MB at most, stays out of backups and is never sent anywhere; cookies, tokens and stream addresses are kept out of it. Release builds keep no log.
+
 **Look.** Renamed FletchTunes with its own icon, and Speed Dial first on the home screen with a shuffle button on each tile.
 
 ## Notes for anyone reading the code

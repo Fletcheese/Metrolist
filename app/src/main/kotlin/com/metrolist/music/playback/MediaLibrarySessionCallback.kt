@@ -7,9 +7,13 @@ package com.metrolist.music.playback
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.annotation.DrawableRes
+import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -28,6 +32,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.EpisodeItem
 import com.metrolist.innertube.models.PlaylistItem
@@ -50,6 +55,11 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toggleRepeatMode
+import com.metrolist.music.logging.AppLog
+import com.metrolist.music.logging.BrowseNote
+import com.metrolist.music.logging.Caller
+import com.metrolist.music.logging.PlayerMoment
+import com.metrolist.music.logging.controlAction
 import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.PodcastQueue
@@ -66,6 +76,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -113,7 +124,7 @@ constructor(
     internal var playSingleSong: (Queue) -> Unit = { service.playQueue(it) }
     internal var playLoaded: suspend () -> Unit = {
         if (service.player.mediaItemCount > 0) {
-            service.player.play()
+            playOn()
         } else {
             queueBoard.mostRecentQueue()?.first?.id?.let { resumeBoardQueue(it) }
         }
@@ -128,11 +139,159 @@ constructor(
         scope.cancel()
     }
 
+    /** Plays what is loaded. Main thread. */
+    private fun playOn() {
+        service.player.play()
+        logPlayingOn()
+    }
+
+    // ---- The log (logging/AppLog.kt): what the car and other controllers ask for ------------
+
+    private fun callerOf(session: MediaSession, controller: MediaSession.ControllerInfo) =
+        Caller.of(session, controller, context.packageName)
+
+    private fun logPlayingOn() {
+        AppLog.starts.ready(AppLog.starts.currentId(), service.player.currentMediaItem?.mediaId, service.player.isPlaying)
+    }
+
+    /** A request to play [items], as a start in the log. */
+    private fun logStart(session: MediaSession, controller: MediaSession.ControllerInfo, items: List<MediaItem>): Int? {
+        if (!AppLog.enabled) return null
+        val caller = callerOf(session, controller)
+        val first = items.firstOrNull()
+        if (first?.voiceQuery() != null) return AppLog.starts.request(caller.kind, "voice", caller = caller.packageName)
+        val path = first?.mediaId.orEmpty().split("/")
+        val kind = path[0]
+        // A search result's path holds what was searched for, not a list.
+        val list = path.getOrNull(1)?.takeUnless { kind == MusicService.SONG || kind == MusicService.SEARCH }
+        val song = if (kind == MusicService.SONG) path.getOrNull(1) else path.getOrNull(2)
+        val shuffle = song == MusicService.SHUFFLE_ACTION
+        return AppLog.starts.request(
+            caller.kind,
+            kind,
+            list = list,
+            song = song?.takeUnless { it.isEmpty() || shuffle },
+            shuffle = shuffle,
+            caller = caller.packageName,
+        )
+    }
+
+    private fun logStartFailure(sid: Int?, error: Throwable) {
+        when (error) {
+            // MusicService is playing it, and its log lines carry on from here.
+            is HandledByService -> Unit
+            is NothingToPlay -> AppLog.starts.end(sid, "nothing_found")
+            else -> AppLog.starts.threw(sid, error)
+        }
+    }
+
+    /** What a voice request was taken for. One that turns out to hold nothing is followed by the next try. */
+    private fun logVoiceMatch(matched: String, name: String?, how: String? = null) {
+        AppLog.event("voice.match", "sid" to AppLog.starts.currentId(), "as" to matched, "name" to name, "how" to how)
+    }
+
+    private suspend fun noteBrowseError(error: Throwable) {
+        currentCoroutineContext()[BrowseNote]?.error = error.javaClass.simpleName
+    }
+
+    /** Logs a browse screen or search once it is answered: how many items, how long, and any error hidden in it. */
+    private fun ListenableFuture<LibraryResult<ImmutableList<MediaItem>>>.logged(
+        event: String,
+        session: MediaSession,
+        browser: MediaSession.ControllerInfo,
+        note: BrowseNote,
+        page: Int,
+        vararg asked: Pair<String, Any?>,
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+        if (!AppLog.enabled) return this
+        val caller = callerOf(session, browser)
+        val from = SystemClock.elapsedRealtime()
+        addListener(
+            {
+                val answer = runCatching { get() }
+                val items = answer.getOrNull()?.value?.size ?: 0
+                val error = note.error ?: answer.exceptionOrNull()?.let { (it.cause ?: it).javaClass.simpleName }
+                AppLog.event(
+                    event,
+                    *asked,
+                    "from" to caller.kind,
+                    "caller" to caller.packageName,
+                    "page" to page,
+                    "items" to items,
+                    "local" to note.local,
+                    "online" to note.online,
+                    "ms" to SystemClock.elapsedRealtime() - from,
+                    "result" to if (error != null) "error" else if (items == 0) "empty" else "ok",
+                    "error" to error,
+                    "net" to AppLog.network(),
+                )
+            },
+            MoreExecutors.directExecutor(),
+        )
+        return this
+    }
+
+    override fun onDisconnected(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+    ) {
+        if (AppLog.enabled) {
+            val caller = callerOf(session, controller)
+            AppLog.event("controller.disconnected", "from" to caller.kind, "caller" to caller.packageName)
+        }
+        super.onDisconnected(session, controller)
+    }
+
+    override fun onMediaButtonEvent(
+        session: MediaSession,
+        controllerInfo: MediaSession.ControllerInfo,
+        intent: Intent,
+    ): Boolean {
+        if (AppLog.enabled) {
+            val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+            if (key != null && key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                val caller = callerOf(session, controllerInfo)
+                AppLog.event(
+                    "media_button",
+                    "from" to caller.kind,
+                    "caller" to caller.packageName,
+                    "key" to KeyEvent.keyCodeToString(key.keyCode).removePrefix("KEYCODE_").lowercase(),
+                    "car" to AppLog.car,
+                )
+            }
+        }
+        return super.onMediaButtonEvent(session, controllerInfo, intent)
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onPlayerCommandRequest(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        playerCommand: Int,
+    ): Int {
+        if (AppLog.enabled) {
+            controlAction(playerCommand)?.let {
+                AppLog.controls.pressed(callerOf(session, controller), it, PlayerMoment.of(session.player), AppLog.car)
+            }
+        }
+        return super.onPlayerCommandRequest(session, controller, playerCommand)
+    }
+
     override fun onConnect(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): MediaSession.ConnectionResult {
         val connectionResult = super.onConnect(session, controller)
+        if (AppLog.enabled) {
+            val caller = callerOf(session, controller)
+            AppLog.event(
+                "controller.connected",
+                "from" to caller.kind,
+                "caller" to caller.packageName,
+                "car" to AppLog.car,
+                "app_age_ms" to AppLog.appAgeMs(),
+            )
+        }
         return MediaSession.ConnectionResult.accept(
             connectionResult.availableSessionCommands
                 .buildUpon()
@@ -153,6 +312,19 @@ constructor(
         customCommand: SessionCommand,
         args: Bundle,
     ): ListenableFuture<SessionResult> {
+        val action =
+            when (customCommand.customAction) {
+                MediaSessionConstants.ACTION_TOGGLE_LIKE -> "like"
+                MediaSessionConstants.ACTION_TOGGLE_START_RADIO -> "start_radio"
+                MediaSessionConstants.ACTION_TOGGLE_LIBRARY -> "library"
+                MediaSessionConstants.ACTION_TOGGLE_SHUFFLE -> "shuffle"
+                MediaSessionConstants.ACTION_TOGGLE_REPEAT_MODE -> "repeat"
+                MediaSessionConstants.ACTION_ADD_TO_TARGET_PLAYLIST -> "add_to_playlist"
+                else -> customCommand.customAction
+            }
+        if (AppLog.enabled) {
+            AppLog.controls.pressed(callerOf(session, controller), action, PlayerMoment.of(session.player), AppLog.car)
+        }
         when (customCommand.customAction) {
             MediaSessionConstants.ACTION_TOGGLE_LIKE -> toggleLike()
             MediaSessionConstants.ACTION_TOGGLE_START_RADIO -> toggleStartRadio()
@@ -163,6 +335,8 @@ constructor(
             MediaSessionConstants.ACTION_TOGGLE_REPEAT_MODE -> session.player.toggleRepeatMode()
             MediaSessionConstants.ACTION_ADD_TO_TARGET_PLAYLIST -> addToTargetPlaylist()
         }
+        // Shuffle and repeat show in the player, which ends those.
+        if (action != "shuffle" && action != "repeat") AppLog.controls.done()
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
     }
 
@@ -177,12 +351,22 @@ constructor(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo,
         isForPlayback: Boolean,
-    ): ListenableFuture<MediaItemsWithStartPosition> =
-        scope.future {
+    ): ListenableFuture<MediaItemsWithStartPosition> {
+        val sid =
+            if (isForPlayback && AppLog.enabled) {
+                val caller = callerOf(mediaSession, controller)
+                AppLog.starts.request(caller.kind, "resume", caller = caller.packageName)
+            } else {
+                null
+            }
+        return scope.future(AppLog.starts.carry(sid)) {
             val player = service.player
             awaitPlayerItems(RESTORE_WAIT_MS)
             if (player.mediaItemCount > 0) {
-                if (isForPlayback) throw HandledByService()
+                if (isForPlayback) {
+                    logPlayingOn()
+                    throw HandledByService()
+                }
                 return@future MediaItemsWithStartPosition(
                     (0 until player.mediaItemCount).map { player.getMediaItemAt(it) },
                     player.currentMediaItemIndex,
@@ -191,7 +375,10 @@ constructor(
             }
             val (queue, songs) =
                 queueBoard.mostRecentQueue()?.takeIf { it.second.isNotEmpty() }
-                    ?: return@future MediaItemsWithStartPosition(emptyList(), 0, C.TIME_UNSET)
+                    ?: run {
+                        AppLog.starts.end(sid, "nothing_found")
+                        return@future MediaItemsWithStartPosition(emptyList(), 0, C.TIME_UNSET)
+                    }
             val startIndex = queue.currentIndex.coerceIn(0, songs.size - 1)
             if (!isForPlayback) {
                 return@future MediaItemsWithStartPosition(songs.map { it.toMediaItem() }, startIndex, queue.positionMs)
@@ -200,6 +387,7 @@ constructor(
             awaitPlayerItems(RESTORE_WAIT_MS)
             throw HandledByService()
         }
+    }
 
     private suspend fun awaitPlayerItems(timeoutMs: Long) {
         withContext(Dispatchers.Main) {
@@ -216,7 +404,7 @@ constructor(
         if (songs.isEmpty()) return false
         withContext(Dispatchers.Main) {
             if (queueBoard.activeQueueId.value == queueId && service.player.mediaItemCount > 0) {
-                service.player.play()
+                playOn()
             } else {
                 service.playQueue(
                     ListQueue(
@@ -290,8 +478,9 @@ constructor(
         page: Int,
         pageSize: Int,
         params: MediaLibraryService.LibraryParams?,
-    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
-        scope.future(Dispatchers.IO) {
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+        val note = BrowseNote()
+        return scope.future<LibraryResult<ImmutableList<MediaItem>>>(Dispatchers.IO + note) {
             try {
                 loadLocalChildren(parentId, page, pageSize)?.let { children ->
                     return@future LibraryResult.ofItemList(children, params)
@@ -371,7 +560,10 @@ constructor(
 
                                 for (page in 0 until maxPages) {
                                     val result = YouTube.home(continuation)
-                                        .onFailure { reportException(it) }
+                                        .onFailure {
+                                            reportException(it)
+                                            noteBrowseError(it)
+                                        }
                                         .getOrNull() ?: break
                                     allSections.addAll(result.sections)
                                     continuation = result.continuation
@@ -399,6 +591,7 @@ constructor(
                                 }
                             } catch (e: Exception) {
                                 reportException(e)
+                                noteBrowseError(e)
                                 emptyList()
                             }
                         }
@@ -463,13 +656,23 @@ constructor(
                 LibraryResult.ofItemList(children.paginate(page, pageSize), params)
             } catch (e: Exception) {
                 reportException(e)
+                noteBrowseError(e)
                 LibraryResult.ofItemList(emptyList(), params)
             }
-        }
+        }.logged(
+            "browse.screen",
+            session,
+            browser,
+            note,
+            page,
+            "screen" to parentId.substringBefore('/'),
+            "id" to parentId.substringAfter('/', "").ifEmpty { null },
+        )
+    }
 
     private suspend fun youtubePlaylistChildren(parentId: String, playlistId: String): List<MediaItem> =
         try {
-            val songs = YouTube.playlist(playlistId).getOrNull()?.songs
+            val songs = YouTube.playlist(playlistId).onFailure { noteBrowseError(it) }.getOrNull()?.songs
                 ?.take(100)
                 ?.filterExplicit(context.dataStore.get(HideExplicitKey, false))
                 ?.filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false))
@@ -513,6 +716,7 @@ constructor(
             }
         } catch (e: Exception) {
             reportException(e)
+            noteBrowseError(e)
             emptyList()
         }
 
@@ -760,7 +964,8 @@ constructor(
         pageSize: Int,
         params: MediaLibraryService.LibraryParams?
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-        return scope.future(Dispatchers.IO) {
+        val note = BrowseNote()
+        return scope.future<LibraryResult<ImmutableList<MediaItem>>>(Dispatchers.IO + note) {
             if (query.isEmpty()) {
                 return@future LibraryResult.ofItemList(emptyList(), params)
             }
@@ -770,6 +975,7 @@ constructor(
                 val limit = context.dataStore.get(AndroidAutoSearchLocalLimitKey, 75)
 
                 val allLocalSongs = database.searchSongsExtended(query, limit).first()
+                note.local = allLocalSongs.size
                 allLocalSongs.forEach { song ->
                     searchResults.add(song.toMediaItem(
                         path = "${MusicService.SEARCH}/$query",
@@ -780,6 +986,7 @@ constructor(
 
                 try {
                     val onlineResults = YouTube.search(query, YouTube.SearchFilter.FILTER_SONG)
+                        .onFailure { noteBrowseError(it) }
                         .getOrNull()
                         ?.items
                         ?.filterIsInstance<SongItem>()
@@ -797,6 +1004,7 @@ constructor(
                             }
                         } ?: emptyList()
 
+                    note.online = onlineResults.size
                     onlineResults.forEach { songItem ->
                         try {
                             database.query { insert(songItem.toMediaMetadata()) }
@@ -829,15 +1037,17 @@ constructor(
                     }
                 } catch (e: Exception) {
                     reportException(e)
+                    noteBrowseError(e)
                 }
-                
+
                 LibraryResult.ofItemList(searchResults, params)
-                
+
             } catch (e: Exception) {
                 reportException(e)
+                noteBrowseError(e)
                 LibraryResult.ofItemList(emptyList(), params)
             }
-        }
+        }.logged("browse.search", session, browser, note, page, "query" to query)
     }
 
     override fun onSetMediaItems(
@@ -846,13 +1056,27 @@ constructor(
         mediaItems: MutableList<MediaItem>,
         startIndex: Int,
         startPositionMs: Long,
-    ): ListenableFuture<MediaItemsWithStartPosition> =
-        scope.future(Dispatchers.IO) {
-            resolveMediaItems(mediaItems, startIndex, startPositionMs).also {
-                // Media3 would put an empty list in the player, wiping what is loaded (row 81).
-                if (it.mediaItems.isEmpty() && mediaItems.isNotEmpty()) throw NothingToPlay()
+    ): ListenableFuture<MediaItemsWithStartPosition> {
+        val sid = logStart(mediaSession, controller, mediaItems)
+        return scope.future(Dispatchers.IO + AppLog.starts.carry(sid)) {
+            try {
+                resolveMediaItems(mediaItems, startIndex, startPositionMs).also {
+                    // Media3 would put an empty list in the player, wiping what is loaded (row 81).
+                    if (it.mediaItems.isEmpty() && mediaItems.isNotEmpty()) throw NothingToPlay()
+                    logSongsFound(sid, it)
+                }
+            } catch (e: Exception) {
+                logStartFailure(sid, e)
+                throw e
             }
         }
+    }
+
+    /** The songs are found and go to the player next. */
+    private fun logSongsFound(sid: Int?, songs: MediaItemsWithStartPosition) {
+        AppLog.starts.queueLoaded(sid, songs.mediaItems.size)
+        AppLog.starts.ready(sid, songs.mediaItems.getOrNull(songs.startIndex.coerceAtLeast(0))?.mediaId)
+    }
 
     /**
      * FletchTunes: the phone's MEDIA_PLAY_FROM_SEARCH intent (MainActivity) goes through the same
@@ -860,7 +1084,8 @@ constructor(
      * last queue.
      */
     fun playFromVoiceSearch(query: String, extras: Map<String, String?>) {
-        scope.launch {
+        val sid = AppLog.starts.request("voice_on_phone", "voice")
+        scope.launch(AppLog.starts.carry(sid)) {
             try {
                 playFromVoiceSearchNow(query, extras)
             } finally {
@@ -891,9 +1116,14 @@ constructor(
                     return
                 } catch (e: Exception) {
                     reportException(e)
+                    AppLog.starts.threw(AppLog.starts.currentId(), e)
                     return
                 }
-            if (result.mediaItems.isEmpty()) return
+            if (result.mediaItems.isEmpty()) {
+                AppLog.starts.end(AppLog.starts.currentId(), "nothing_found")
+                return
+            }
+            logSongsFound(AppLog.starts.currentId(), result)
             service.player.setMediaItems(result.mediaItems, result.startIndex, result.startPositionMs)
             service.player.prepare()
             service.player.play()
@@ -1090,7 +1320,18 @@ constructor(
                         // FletchTunes: a playlist, artist or album named by voice plays that
                         // collection; anything else is a song search.
                         val voice = VoiceQuery.parse(spokenQuery, voiceExtras)
-                        if (voice.kind == VoiceQuery.Kind.MY_MUSIC) return playMyMusic(voice.shuffle)
+                        AppLog.event(
+                            "voice.heard",
+                            "sid" to AppLog.starts.currentId(),
+                            "query" to spokenQuery,
+                            "taken_as" to voice.kind.name.lowercase(),
+                            "name" to voice.name,
+                            "shuffle" to voice.shuffle,
+                        )
+                        if (voice.kind == VoiceQuery.Kind.MY_MUSIC) {
+                            logVoiceMatch("my_music", null)
+                            return playMyMusic(voice.shuffle)
+                        }
                         voiceCollection(voice, startPositionMs)?.let { return it }
                         // A show or an episode plays in the Podcasts queue (returns only if none was found).
                         voicePodcast(voice)
@@ -1150,11 +1391,16 @@ constructor(
                             // FletchTunes: nothing in the results is a strong match, so play what
                             // YouTube ranks first (the online results follow the local ones).
                             VoiceSearchMatcher.findBest(searchQuery, snapshot)
+                                ?.also { logVoiceMatch("song", it.song.title, "title") }
                                 ?: run {
                                     // FletchTunes: no strong song match; an episode whose title
                                     // has every spoken word plays in the Podcasts queue.
-                                    voiceEpisode(searchQuery, strict = true)?.let { playInPodcastQueue(it) }
-                                    snapshot.getOrNull(allLocalSongs.size) ?: snapshot.firstOrNull()
+                                    voiceEpisode(searchQuery, strict = true)?.let {
+                                        logVoiceMatch("episode", it.title)
+                                        playInPodcastQueue(it)
+                                    }
+                                    (snapshot.getOrNull(allLocalSongs.size) ?: snapshot.firstOrNull())
+                                        ?.also { logVoiceMatch("song", it.song.title, "first_result") }
                                 }
                         } else {
                             searchResults.firstOrNull { it.id == songId }
@@ -1203,6 +1449,7 @@ constructor(
             }
             VoiceNameMatcher.bestIndex(voice.name, targets.map { it.first }, strict)?.let { index ->
                 val target = targets[index].second
+                logVoiceMatch("playlist", targets[index].first)
                 val mediaId =
                     if (target == AA_DISCOVER_MIX) {
                         DiscoverMix.playlistId(context)?.let { "${MusicService.YOUTUBE_PLAYLIST}/$it/$leaf" }
@@ -1221,6 +1468,7 @@ constructor(
             val names = artists.map { ArtistNameAliases.resolve(it.id, it.artist.name) }
             VoiceNameMatcher.bestIndex(voice.name, names, strict)?.let { index ->
                 val artist = artists[index]
+                logVoiceMatch("artist", names[index])
                 val items = database.artistSongsByCreateDateAsc(artist.id).first().map { it.toMediaItem() }
                 if (items.isNotEmpty()) {
                     // An artist always plays shuffled; in creation order it would start on the same song every time.
@@ -1238,6 +1486,7 @@ constructor(
         if (kind == VoiceQuery.Kind.ALBUM) {
             val albums = database.searchAlbums(voice.name).first()
             VoiceNameMatcher.bestIndex(voice.name, albums.map { it.album.title }, strict = false)?.let { index ->
+                logVoiceMatch("album", albums[index].album.title)
                 val result = resolveMediaItems(
                     listOf(MediaItem.Builder().setMediaId("${MusicService.ALBUM}/${albums[index].id}/$leaf").build()),
                     0,
@@ -1288,14 +1537,19 @@ constructor(
         if (voice.name.isBlank()) return
         when (voice.kind) {
             VoiceQuery.Kind.PODCAST -> {
-                voiceShow(voice.name, strict = false)?.let { showId -> newestUnfinishedEpisode(showId)?.let { playInPodcastQueue(it) } }
-                voiceEpisode(voice.name, strict = false)?.let { playInPodcastQueue(it) }
+                voiceShow(voice.name, strict = false)?.let { showId -> newestUnfinishedEpisode(showId)?.let { playVoiceEpisode("show", it) } }
+                voiceEpisode(voice.name, strict = false)?.let { playVoiceEpisode("episode", it) }
             }
-            VoiceQuery.Kind.EPISODE -> voiceEpisode(voice.name, strict = false)?.let { playInPodcastQueue(it) }
+            VoiceQuery.Kind.EPISODE -> voiceEpisode(voice.name, strict = false)?.let { playVoiceEpisode("episode", it) }
             VoiceQuery.Kind.ANY ->
-                voiceShow(voice.name, strict = true)?.let { showId -> newestUnfinishedEpisode(showId)?.let { playInPodcastQueue(it) } }
+                voiceShow(voice.name, strict = true)?.let { showId -> newestUnfinishedEpisode(showId)?.let { playVoiceEpisode("show", it) } }
             else -> Unit
         }
+    }
+
+    private suspend fun playVoiceEpisode(matched: String, episode: com.metrolist.music.models.MediaMetadata) {
+        logVoiceMatch(matched, episode.title)
+        playInPodcastQueue(episode)
     }
 
     /** A show's browse id: a subscribed show by name, else (unless [strict]) YouTube's podcast search. */

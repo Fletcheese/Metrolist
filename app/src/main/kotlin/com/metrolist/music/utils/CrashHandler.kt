@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.metrolist.music.BuildConfig
+import com.metrolist.music.logging.AppLog
 import com.metrolist.music.ui.screens.CrashActivity
 import timber.log.Timber
 import java.io.PrintWriter
@@ -23,6 +24,7 @@ class CrashHandler private constructor(
         Thread.getDefaultUncaughtExceptionHandler()
 
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
+        AppLog.crash(thread, throwable)
         try {
             val crashLog = buildCrashLog(throwable)
             Timber.e(throwable, "App crashed")

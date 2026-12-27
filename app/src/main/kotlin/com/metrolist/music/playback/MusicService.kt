@@ -33,6 +33,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.datastore.preferences.core.Preferences
@@ -199,6 +200,10 @@ import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toPersistQueue
 import com.metrolist.music.extensions.toQueue
+import com.metrolist.music.logging.AppLog
+import com.metrolist.music.logging.PlayerMoment
+import com.metrolist.music.logging.audioOutputs
+import com.metrolist.music.logging.playWhenReadyReason
 import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.models.MediaMetadata as SongMetadata
 import com.metrolist.music.models.PersistPlayerState
@@ -941,6 +946,7 @@ class MusicService :
         object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 super.onAudioDevicesAdded(addedDevices)
+                AppLog.event("audio.added", "outputs" to audioOutputs(addedDevices))
                 val hasBluetooth =
                     addedDevices?.any {
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
@@ -954,6 +960,11 @@ class MusicService :
                         }
                     }
                 }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                super.onAudioDevicesRemoved(removedDevices)
+                AppLog.event("audio.removed", "outputs" to audioOutputs(removedDevices))
             }
         }
 
@@ -1139,6 +1150,7 @@ class MusicService :
         scope.launch {
             connectivityObserver.networkStatus.collect { isConnected ->
                 isNetworkConnected.value = isConnected
+                AppLog.event("net.changed", "connected" to isConnected, "net" to AppLog.network())
                 if (isConnected) watchedReporter.kick()
                 if (isConnected && waitingForNetworkConnection.value) {
                     triggerRetry()
@@ -2318,6 +2330,15 @@ class MusicService :
         }
     }
 
+    /** The log: start [sid] is about to play [song]. Sound from a cast device is not the player's, so that ends it. */
+    private fun logStartReady(sid: Int?, song: String?, playing: Boolean = false) {
+        if (castConnectionHandler?.isCasting?.value == true) {
+            AppLog.starts.end(sid, "on_cast_device")
+        } else {
+            AppLog.starts.ready(sid, song, playing)
+        }
+    }
+
     fun playQueue(
         queue: Queue,
         playWhenReady: Boolean = true,
@@ -2340,9 +2361,22 @@ class MusicService :
         boardSourceKey: String? = null,
     ) {
         if (taskCleared) return
+        // A queue put back without playing it (a cold start) is not a start.
+        val sid =
+            if (restoringQueue || !playWhenReady) {
+                AppLog.starts.currentId()
+            } else {
+                AppLog.starts.begin(
+                    from = "app",
+                    kind = if (resumeBoardQueueId != null) "queue" else if (queue.isSingleSong) "song" else "list",
+                    list = boardSourceKey ?: queue.queueSourceKey ?: resumeBoardQueueId,
+                    song = (queue.preloadItem ?: queue.singleSong)?.id,
+                    shuffle = shuffle,
+                )
+            }
         if (!playerInitialized.value) {
             Timber.tag(TAG).w("playQueue called before player initialization, queuing request")
-            scope.launch {
+            scope.launch(AppLog.starts.carry(sid)) {
                 playerInitialized.first { it }
                 playQueue(queue, playWhenReady, restoringQueue, resumeBoardQueueId, newBoardQueue, shuffle, boardSourceKey)
             }
@@ -2356,12 +2390,12 @@ class MusicService :
                 ::listenTogetherManager.isInitialized && listenTogetherManager.isInRoom && !listenTogetherManager.isHost
             val episode = if (listenTogetherGuest) null else queue.podcastEpisodeToStart()
             if (episode != null) {
-                playInPodcastQueue(episode, playWhenReady)
+                AppLog.starts.within(sid) { playInPodcastQueue(episode, playWhenReady) }
                 return
             }
             // One song on its own plays in "Single songs", by the same exceptions.
             if (!listenTogetherGuest && queue.isSingleSong) {
-                playSingleSong(queue, playWhenReady)
+                AppLog.starts.within(sid) { playSingleSong(queue, playWhenReady) }
                 return
             }
         }
@@ -2398,11 +2432,12 @@ class MusicService :
         }
         originalQueueSize = 0
         if (queue.preloadItem != null) {
+            logStartReady(sid, queue.preloadItem!!.id)
             player.setMediaItem(queue.preloadItem!!.toMediaItem())
             player.prepare()
             player.playWhenReady = playWhenReady
         }
-        scope.launch(SilentHandler) {
+        val loading = scope.launch(SilentHandler + AppLog.starts.carry(sid)) {
             var initialStatus =
                 withContext(Dispatchers.IO) {
                     queue
@@ -2436,7 +2471,11 @@ class MusicService :
             if (initialStatus.title != null) {
                 queueTitle = initialStatus.title
             }
-            if (initialStatus.items.isEmpty()) return@launch
+            AppLog.starts.queueLoaded(sid, initialStatus.items.size, initialStatus.title)
+            if (initialStatus.items.isEmpty()) {
+                AppLog.starts.end(sid, "nothing_found")
+                return@launch
+            }
             // Track original queue size for shuffle playlist first feature
             originalQueueSize = initialStatus.items.size
             if (queue.preloadItem != null) {
@@ -2451,6 +2490,7 @@ class MusicService :
                     ),
                 )
             } else {
+                logStartReady(sid, initialStatus.items.getOrNull(initialStatus.mediaItemIndex.coerceAtLeast(0))?.mediaId)
                 player.setMediaItems(
                     initialStatus.items,
                     if (initialStatus.mediaItemIndex >
@@ -2542,6 +2582,7 @@ class MusicService :
                 }
             }
         }
+        loading.invokeOnCompletion { AppLog.starts.threw(sid, it) }
     }
 
     fun adoptQueue(queue: Queue, title: String? = null, initialQueueSize: Int = 0) {
@@ -3893,6 +3934,12 @@ class MusicService :
         playWhenReady: Boolean,
         reason: Int,
     ) {
+        if (AppLog.enabled) {
+            val why = playWhenReadyReason(reason)
+            AppLog.event("play.changed", "on" to playWhenReady, "why" to why, "song" to player.currentMediaItem?.mediaId)
+            if (!playWhenReady) AppLog.starts.paused(why)
+        }
+
         // Safety net: if local player tries to start while casting, immediately pause it
         if (playWhenReady && castConnectionHandler?.isCasting?.value == true) {
             player.pause()
@@ -3984,6 +4031,10 @@ class MusicService :
         player: Player,
         events: Player.Events,
     ) {
+        if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && player.isPlaying) {
+            AppLog.starts.playing(player.currentMediaItem?.mediaId)
+        }
+        if (AppLog.controls.waiting) AppLog.controls.changed(PlayerMoment.of(player))
         if (events.containsAny(
                 Player.EVENT_PLAYBACK_STATE_CHANGED,
                 Player.EVENT_PLAY_WHEN_READY_CHANGED,
@@ -4291,6 +4342,7 @@ class MusicService :
 
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
+        AppLog.starts.error(player.currentMediaItem?.mediaId, error.errorCodeName)
 
         if (!playerInitialized.value) {
             Timber.tag(TAG).e(error, "Player error occurred but player not initialized")
@@ -5093,6 +5145,7 @@ class MusicService :
     ): DataSource.Factory {
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
+            val askedAt = SystemClock.elapsedRealtime()
             // Row 258: a feed episode with a confident channel-upload match plays the upload.
             resolveAdFreeUpload(dataSpec, mediaId, normalizationProcessor, playerProvider)?.let { return@Factory it }
             val storedFormat = runBlocking(Dispatchers.IO) { database.format(mediaId).first() }
@@ -5126,18 +5179,21 @@ class MusicService :
                 val cachedSource =
                     if (storedFormat?.mimeType == "audio/mpeg") EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE
                 if (downloadCache.isCached(mediaId, dataSpec.position, requiredLength)) {
+                    AppLog.starts.stream(mediaId, "download", SystemClock.elapsedRealtime() - askedAt)
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
                 if (usePlayerCache && playerCache.isCached(mediaId, dataSpec.position, requiredLength)) {
+                    AppLog.starts.stream(mediaId, "cache", SystemClock.elapsedRealtime() - askedAt)
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
                 songUrlCache[mediaId]?.let { cachedStream ->
+                    AppLog.starts.stream(mediaId, "saved_address", SystemClock.elapsedRealtime() - askedAt, client = cachedStream.clientName)
                     recoverSongDeduped(mediaId)
                     currentStreamClient.value = cachedStream.clientName
                     recordAudioSource(
@@ -5165,6 +5221,13 @@ class MusicService :
                         ),
                     )
                 }.getOrElse { throwable ->
+                    AppLog.starts.stream(
+                        mediaId,
+                        "lookup",
+                        SystemClock.elapsedRealtime() - askedAt,
+                        lookup = true,
+                        error = (throwable as? PlaybackException)?.errorCodeName ?: throwable.javaClass.simpleName,
+                    )
                     when (throwable) {
                         is PlaybackException -> {
                             throw throwable
@@ -5200,6 +5263,13 @@ class MusicService :
                 requireNotNull(playbackData) {
                     getString(R.string.error_unknown)
                 }
+            AppLog.starts.stream(
+                mediaId,
+                "lookup",
+                SystemClock.elapsedRealtime() - askedAt,
+                lookup = true,
+                client = nonNullPlayback.streamClient,
+            )
             run {
                 val format = nonNullPlayback.format
                 val loudnessDb = nonNullPlayback.audioConfig?.loudnessDb
@@ -5308,6 +5378,7 @@ class MusicService :
                 adFreeSource.isDecided(mediaId) -> null
                 else -> runBlocking(Dispatchers.IO) { adFreeSource.decide(mediaId, downloaded = isDownloadedMedia(mediaId)) }
             } ?: return null
+        val askedAt = SystemClock.elapsedRealtime()
         val key = swap.cacheKey
         val keyed = dataSpec.buildUpon().setKey(key).build()
         fun ready(stream: CachedStreamUrl?): DataSpec {
@@ -5320,8 +5391,14 @@ class MusicService :
         }
 
         val requiredLength = if (dataSpec.length >= 0) dataSpec.length else CHUNK_LENGTH
-        if (dataStore.get(EnableSongCacheKey, true) && playerCache.isCached(key, dataSpec.position, requiredLength)) return ready(null)
-        songUrlCache[key]?.let { return ready(it) }
+        if (dataStore.get(EnableSongCacheKey, true) && playerCache.isCached(key, dataSpec.position, requiredLength)) {
+            AppLog.starts.stream(mediaId, "upload_cache", SystemClock.elapsedRealtime() - askedAt)
+            return ready(null)
+        }
+        songUrlCache[key]?.let {
+            AppLog.starts.stream(mediaId, "upload_saved_address", SystemClock.elapsedRealtime() - askedAt)
+            return ready(it)
+        }
 
         val cacheGeneration = songUrlCache.generation(key)
         Timber.tag(TAG).i("FETCHING AD-FREE STREAM: ${swap.videoId} for episode $mediaId | quality=$audioQuality")
@@ -5333,6 +5410,16 @@ class MusicService :
                     connectivityManager = connectivityManager,
                 )
             }.getOrNull()?.takeIf { it.streamClient != InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT }
+                .also {
+                    AppLog.starts.stream(
+                        mediaId,
+                        "upload_lookup",
+                        SystemClock.elapsedRealtime() - askedAt,
+                        lookup = true,
+                        client = it?.streamClient,
+                        error = if (it == null) "no_stream" else null,
+                    )
+                }
                 ?: throw PlaybackException(
                     "No stream for ad-free upload ${swap.videoId}",
                     null,
@@ -5521,8 +5608,9 @@ class MusicService :
      */
     private fun playInPodcastQueue(episode: com.metrolist.music.models.MediaMetadata, playWhenReady: Boolean) {
         val generation = boardQueueGeneration
+        val sid = AppLog.starts.currentId()
         if (activeQueueBoardId == PodcastQueue.ID && player.mediaItemCount > 0) {
-            scope.launch(SilentHandler) {
+            scope.launch(SilentHandler + AppLog.starts.carry(sid)) {
                 queueBoard.keepPlayed(listOf(episode.id))
                 if (generation != boardQueueGeneration || player.mediaItemCount == 0) return@launch
                 val existing = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episode.id }
@@ -5541,10 +5629,11 @@ class MusicService :
                 if (target != player.currentMediaItemIndex) player.seekTo(target, 0L)
                 if (player.playbackState == STATE_IDLE) player.prepare()
                 player.playWhenReady = playWhenReady
+                logStartReady(sid, episode.id, player.isPlaying)
             }
             return
         }
-        scope.launch(SilentHandler) {
+        scope.launch(SilentHandler + AppLog.starts.carry(sid)) {
             queueBoard.keepPlayed(listOf(episode.id))
             val (songs, index) =
                 runCatching { queueBoard.putInPodcastQueue(episode, getString(R.string.podcasts_queue_title)) }
@@ -5580,12 +5669,18 @@ class MusicService :
         }
         // A bare link: what is playing carries on until YouTube says which song it is.
         val generation = boardQueueGeneration
-        scope.launch(SilentHandler) {
+        val sid = AppLog.starts.currentId()
+        val loading = scope.launch(SilentHandler + AppLog.starts.carry(sid)) {
             val status = singleSongStatus(queue)
             if (generation != boardQueueGeneration || request != singleSongRequest) return@launch
-            val song = status.items.getOrNull(status.mediaItemIndex)?.metadata ?: return@launch
+            val song =
+                status.items.getOrNull(status.mediaItemIndex)?.metadata ?: run {
+                    AppLog.starts.end(sid, "nothing_found")
+                    return@launch
+                }
             if (song.isEpisode) playInPodcastQueue(song, playWhenReady) else startSingleSong(queue, song, playWhenReady, status)
         }
+        loading.invokeOnCompletion { AppLog.starts.threw(sid, it) }
     }
 
     private suspend fun singleSongStatus(queue: Queue): Queue.Status =
@@ -5632,6 +5727,7 @@ class MusicService :
         queueTitle = title
         originalQueueSize = 1
         if (!dataStore.get(PersistentShuffleAcrossQueuesKey, false)) player.shuffleModeEnabled = false
+        logStartReady(AppLog.starts.currentId(), song.id)
         player.setMediaItem(song.toMediaItem())
         player.prepare()
         player.playWhenReady = playWhenReady
@@ -5908,7 +6004,16 @@ class MusicService :
             playQueue(queue)
             return
         }
-        scope.launch(SilentHandler) {
+        val sid =
+            AppLog.starts.begin(
+                from = "app",
+                kind = if (link.albumId != null) "album" else "playlist",
+                list = link.key,
+                song = queue.preloadItem?.id,
+                shuffle = shuffle,
+                name = link.title,
+            )
+        scope.launch(SilentHandler + AppLog.starts.carry(sid)) {
             val resumed =
                 runCatching {
                     // Not loaded for a queue that knows its song: a YouTubeQueue loads its next page the second time.
@@ -5949,7 +6054,9 @@ class MusicService :
         val casting = castConnectionHandler?.isCasting?.value == true
         val resumed =
             if (activeQueueBoardId == queue.id && player.mediaItemCount > 0 && !(casting && tapped != null)) {
-                resumeLoadedQueue(queue.id, source, shuffle, tapped, keepShuffle, ownSongs)
+                resumeLoadedQueue(queue.id, source, shuffle, tapped, keepShuffle, ownSongs).also { playsOn ->
+                    if (playsOn) logStartReady(AppLog.starts.currentId(), player.currentMediaItem?.mediaId, player.isPlaying)
+                }
             } else {
                 loadLinkedQueue(queue, shuffle, tapped, keepShuffle, ownSongs)
             }
@@ -6882,12 +6989,14 @@ class MusicService :
 
 
     private fun handlePlaylistWidgetPlay(intent: Intent) {
-        scope.launch {
+        val sid = AppLog.starts.request("widget", "playlist")
+        scope.launch(AppLog.starts.carry(sid)) {
             try {
                 val queue = withContext(Dispatchers.IO) {
                     buildPlaylistWidgetQueue(intent)
                 }
                 if (queue == null) {
+                    AppLog.starts.end(sid, "nothing_found")
                     openPlaylistWidgetTarget(intent)
                     return@launch
                 }
@@ -6896,6 +7005,7 @@ class MusicService :
                 updateWidgetUI(true)
             } catch (t: Throwable) {
                 Timber.tag(TAG).e(t, "Failed to start playlist widget target")
+                AppLog.starts.threw(sid, t)
                 openPlaylistWidgetTarget(intent)
             }
         }
@@ -7030,13 +7140,15 @@ class MusicService :
             return
         }
         val randomSong = intent.getBooleanExtra(EXTRA_ALARM_RANDOM_SONG, false)
-        scope.launch {
+        val sid = AppLog.starts.request("alarm", "playlist", list = playlistId)
+        scope.launch(AppLog.starts.carry(sid)) {
             try {
                 val playlistSongs =
                     withContext(Dispatchers.IO) {
                         database.playlistSongs(playlistId).first()
                     }
                 if (playlistSongs.isEmpty()) {
+                    AppLog.starts.end(sid, "nothing_found")
                     if (alarmId.isNotBlank()) {
                         withContext(Dispatchers.IO) {
                             val alarms = MusicAlarmStore.load(this@MusicService)

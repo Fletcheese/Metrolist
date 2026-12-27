@@ -27,6 +27,7 @@ import com.metrolist.music.db.entities.AlbumEntity
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.SongAlbumMap
 import com.metrolist.music.db.entities.SongEntity
+import com.metrolist.music.logging.AppLog
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
@@ -52,6 +53,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.LocalDateTime
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Row 81: what the car's requests do, against a real (in-memory) database and QueueBoard. */
 @RunWith(RobolectricTestRunner::class)
@@ -97,6 +99,7 @@ class CarRequestsTest {
 
     @After
     fun tearDown() {
+        AppLog.sink = null
         callback.release()
         scope.cancel()
         database.close()
@@ -264,12 +267,74 @@ class CarRequestsTest {
     }
 
     @Test
+    fun `the log says which screen the car opened and what came back`() {
+        add(gym, "a", "b")
+        val log = recordLog()
+        children(MusicService.PLAYLIST)
+        children("${MusicService.PLAYLIST}/LPgym")
+        children("${MusicService.PLAYLIST}/LPnone", page = 1)
+        // A screen is logged just after its answer is handed over.
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (log.count { it.first == "browse.screen" } < 3 && System.nanoTime() < deadline) Thread.sleep(5)
+        val screens = log.filter { it.first == "browse.screen" }.map { it.second }
+        assertEquals(listOf("playlist", "playlist", "playlist"), screens.map { it["screen"] })
+        assertEquals(listOf(null, "LPgym", "LPnone"), screens.map { it["id"] })
+        // Shuffle and the two songs.
+        assertEquals(3, screens[1]["items"])
+        assertEquals(listOf("ok", "ok", "empty"), screens.map { it["result"] })
+        assertTrue(screens.all { it["ms"] is Long })
+    }
+
+    @Test
+    fun `the log follows a tap in the car to its songs`() {
+        addAlbum()
+        val log = recordLog()
+        assertEquals(listOf("a", "b"), songsSet(tap("${MusicService.ALBUM}/MPREb_1/b")))
+        assertEquals(listOf("start.request", "start.queue_loaded"), log.map { it.first })
+        val request = log[0].second
+        assertEquals(listOf("album", "MPREb_1", "b"), listOf(request["kind"], request["list"], request["song"]))
+        assertEquals(2, log[1].second["songs"])
+        assertEquals(request["sid"], log[1].second["sid"])
+    }
+
+    @Test
+    fun `the log says when a request found nothing`() {
+        val log = recordLog()
+        assertNull(songsSet(tap("${MusicService.PLAYLIST}/LPnone/${MusicService.SHUFFLE_ACTION}")))
+        assertEquals("nothing_found", log.last { it.first == "start.end" }.second["result"])
+    }
+
+    @Test
+    fun `the log says what a voice request was taken for`() {
+        addAlbum()
+        val log = recordLog()
+        assertEquals(listOf("a", "b"), songsSet(albumByVoice("play Night Drive")))
+        val heard = log.single { it.first == "voice.heard" }.second
+        assertEquals("play Night Drive", heard["query"])
+        assertEquals("album", heard["taken_as"])
+        val match = log.single { it.first == "voice.match" }.second
+        assertEquals(listOf("album", "Night Drive"), listOf(match["as"], match["name"]))
+        assertEquals("voice", log.single { it.first == "start.request" }.second["kind"])
+        assertEquals(1, setOf(heard["sid"], match["sid"], log.single { it.first == "start.request" }.second["sid"]).size)
+    }
+
+    @Test
     fun `only a request that names nothing counts as an empty voice request`() {
         assertEquals("", voiceRequest("").voiceQuery())
         assertEquals("", voiceRequest(null).voiceQuery())
         assertEquals("hello", voiceRequest("hello").voiceQuery())
         assertNull(tap(MyMusic.MEDIA_ID).voiceQuery())
         assertNull(MediaItem.fromUri("https://example.com/a.mp3").voiceQuery())
+    }
+
+    /** What reaches the log from here on. */
+    private fun recordLog(): List<Pair<String, Map<String, Any?>>> {
+        // A start left open by an earlier test would be logged as replaced.
+        AppLog.sink = AppLog.Sink { _, _ -> }
+        AppLog.starts.end(AppLog.starts.request("test", "test"), "over")
+        val log = CopyOnWriteArrayList<Pair<String, Map<String, Any?>>>()
+        AppLog.sink = AppLog.Sink { name, fields -> log += name to fields.toMap() }
+        return log
     }
 
     private fun add(playlist: PlaylistEntity, vararg ids: String) = runBlocking {
