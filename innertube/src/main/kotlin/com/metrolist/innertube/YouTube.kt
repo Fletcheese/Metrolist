@@ -3103,12 +3103,18 @@ object YouTube {
                     ?.text
             val items =
                 playlistPanelRenderer.contents.mapNotNull { content ->
-                    content.playlistPanelVideoRenderer
-                        ?.let(NextPage::fromPlaylistPanelVideoRenderer)
-                        ?.let { it to content.playlistPanelVideoRenderer.selected }
+                    NextPage
+                        .fromPanelContent(content, listOfNotNull(endpoint.videoId))
+                        ?.let { it to content.versions.any { version -> version.selected } }
                 }
             val songs = items.map { it.first }
-            val currentIndex = items.indexOfFirst { it.second }.takeIf { it != -1 }
+            // YouTube selects the first song when it does not find the one asked for, which can still be in the list.
+            val currentIndex =
+                listOf<(Pair<SongItem, Boolean>) -> Boolean>(
+                    { it.second && it.first.id == endpoint.videoId },
+                    { it.first.id == endpoint.videoId },
+                    { it.second },
+                ).firstNotNullOfOrNull { matches -> items.indexOfFirst(matches).takeIf { it != -1 } }
 
             // load automix items
             playlistPanelRenderer.contents
@@ -3254,11 +3260,21 @@ object YouTube {
                 .getQueue(WEB_REMIX, videoIds, playlistId)
                 .body<GetQueueResponse>()
                 .queueDatas
-                .mapNotNull {
-                    it.content.playlistPanelVideoRenderer?.let { renderer ->
-                        NextPage.fromPlaylistPanelVideoRenderer(renderer)
-                    }
-                }
+                .mapNotNull { NextPage.fromPanelContent(it.content, videoIds.orEmpty()) }
+        }
+
+    /** The song a shared link names, or null if YouTube has none that can be played. */
+    suspend fun linkedSong(videoId: String): Result<SongItem?> =
+        runCatching {
+            val rows =
+                innerTube
+                    .getQueue(WEB_REMIX, listOf(videoId), null)
+                    .body<GetQueueResponse>()
+                    .queueDatas
+                    .map { it.content }
+            if (rows.any { row -> row.versions.any { it.videoId == videoId && it.unplayableText != null } }) return@runCatching null
+            rows.firstNotNullOfOrNull { NextPage.fromPanelContent(it, listOf(videoId)) }
+                ?: next(WatchEndpoint(videoId = videoId)).getOrThrow().items.find { it.id == videoId }
         }
 
     suspend fun transcript(videoId: String): Result<String> =

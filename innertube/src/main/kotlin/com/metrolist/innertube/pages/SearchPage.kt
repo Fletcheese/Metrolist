@@ -114,7 +114,8 @@ object SearchPage {
                     libraryRemoveToken = libraryTokens.removeToken,
                 )
             }
-            renderer.isSong -> {
+            // An album whose play button starts its first song also looks like a song.
+            renderer.isSong && !renderer.isAlbum -> {
                 val libraryTokens = PageHelper.extractLibraryTokensFromMenuItems(renderer.menu?.menuRenderer?.items)
                 val metadataRuns = renderer.flexColumns
                     .drop(1)
@@ -223,15 +224,7 @@ object SearchPage {
             renderer.isAlbum -> {
                 AlbumItem(
                     browseId = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
-                    playlistId =
-                        renderer.overlay
-                            ?.musicItemThumbnailOverlayRenderer
-                            ?.content
-                            ?.musicPlayButtonRenderer
-                            ?.playNavigationEndpoint
-                            ?.anyWatchEndpoint
-                            ?.playlistId
-                            ?: return null,
+                    playlistId = renderer.albumPlaylistId,
                     title =
                         renderer.flexColumns
                             .firstOrNull()
