@@ -107,6 +107,7 @@ import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.ui.component.shimmer.ButtonPlaceholder
 import com.metrolist.music.ui.component.shimmer.ListItemPlaceHolder
 import com.metrolist.music.ui.component.shimmer.ShimmerHost
+import com.metrolist.music.ui.component.ReleaseAlertButton
 import com.metrolist.music.ui.component.shimmer.TextPlaceholder
 import com.metrolist.music.ui.menu.AlbumMenu
 import com.metrolist.music.ui.menu.SongMenu
@@ -947,6 +948,10 @@ fun ArtistScreen(
             }
         },
         actions = {
+            ReleaseAlertButton(
+                artistId = viewModel.artistId,
+                artistName = displayArtistName,
+            )
             IconButton(
                 onClick = {
                     viewModel.artistPage?.artist?.shareLink?.let { link ->

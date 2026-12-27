@@ -75,6 +75,9 @@ class App :
     @Inject
     lateinit var youTubeWatchedSync: dagger.Lazy<com.metrolist.music.playback.YouTubeWatchedSync>
 
+    @Inject
+    lateinit var newReleases: dagger.Lazy<com.metrolist.music.newreleases.NewReleases>
+
     override fun onCreate() {
         super.onCreate()
 
@@ -157,6 +160,10 @@ class App :
             Timber.tag("YouTubeWatched").i("Looking at YouTube's marks afresh; an older build had these as new: ${it.joinToString()}")
         }
         InnerTubeXPlayer.initialize(this)
+
+        applicationScope.launch(Dispatchers.IO) {
+            com.metrolist.music.newreleases.NewReleaseJob.ensureScheduled(this@App) { newReleases.get().nextRunIn() }
+        }
 
         // Pre-read Coil cache size on background to avoid runBlocking in newImageLoader
         applicationScope.launch(Dispatchers.IO) {

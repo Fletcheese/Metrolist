@@ -133,6 +133,10 @@ fun NavGraphBuilder.navigationBuilder(
         NewReleaseScreen(navController)
     }
 
+    composable("artist_releases") {
+        ArtistReleasesScreen(navController)
+    }
+
     composable("charts_screen") {
         ChartsScreen(navController)
     }

@@ -43,6 +43,8 @@ import com.metrolist.music.ui.component.Material3MenuGroup
 import com.metrolist.music.ui.component.Material3MenuItemData
 import com.metrolist.music.ui.component.NewAction
 import com.metrolist.music.ui.component.NewActionGrid
+import com.metrolist.music.ui.component.releaseAlertMenuItem
+import com.metrolist.music.ui.component.rememberNewReleases
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -63,6 +65,10 @@ fun ArtistMenu(
     val artistState = database.artist(originalArtist.id).collectAsStateWithLifecycle(initialValue = originalArtist)
     val artist = artistState.value ?: originalArtist
     val isPinned by database.speedDialDao.isPinned(artist.id).collectAsStateWithLifecycle(initialValue = false)
+
+    val newReleases = rememberNewReleases()
+    val alertArtists by newReleases.artists.collectAsStateWithLifecycle()
+    val alert = alertArtists?.get(artist.id)
 
     ArtistListItem(
         artist = artist,
@@ -223,7 +229,8 @@ fun ArtistMenu(
 
         item {
             Material3MenuGroup(
-                items = listOf(
+                items = listOfNotNull(
+                    alert?.let { releaseAlertMenuItem(it, alertArtists?.playlist) { on -> newReleases.setAlerts(it, on) } },
                     Material3MenuItemData(
                         title = {
                             Text(text = if (artist.artist.bookmarkedAt != null) stringResource(R.string.subscribed) else stringResource(R.string.subscribe))

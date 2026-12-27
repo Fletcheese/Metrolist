@@ -256,6 +256,12 @@
             </intent-filter>
         </service>
 
+        <!-- FletchTunes: the daily check for new releases -->
+        <service
+            android:name=".newreleases.NewReleaseJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Receiver for Listen Together notification actions (Approve/Reject) -->
         <receiver
             android:name=".listentogether.ListenTogetherActionReceiver"

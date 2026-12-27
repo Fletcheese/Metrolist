@@ -56,6 +56,8 @@ class MediaLibrarySessionCallbackTest {
     fun `new browse nodes accept subscriptions`() {
         assertTrue(isBrowsableMediaId(AA_QUEUES))
         assertTrue(isBrowsableMediaId(AA_DISCOVER_MIX))
+        assertTrue(isBrowsableMediaId(AA_NEW_RELEASE_MIX))
+        assertTrue(isBrowsableMediaId("$AA_NEW_RELEASE_MIX/message"))
         assertFalse(isBrowsableMediaId("$AA_QUEUES/queue-id"))
         assertTrue(isBrowsableMediaId(AA_DISCOVER))
         assertTrue(isBrowsableMediaId("$AA_DISCOVER/jazz_focus"))

@@ -268,6 +268,11 @@ val LastWeeklyMostPlaylistSyncKey = longPreferencesKey("last_weekly_most_playlis
 val LastMonthlyMostPlaylistSyncKey = longPreferencesKey("last_monthly_most_playlist_sync")
 val ShowMostStatsPlaylistsKey = booleanPreferencesKey("show_most_stats_playlists")
 val DiscoverMixPlaylistIdKey = stringPreferencesKey("discover_mix_playlist_id")
+val NewReleaseMixPlaylistIdKey = stringPreferencesKey("new_release_mix_playlist_id")
+
+// FletchTunes (row 280): artists he turned release alerts off or on for, a JSON map of id to name
+val NewReleaseMutedArtistsKey = stringPreferencesKey("new_release_muted_artists")
+val NewReleaseAddedArtistsKey = stringPreferencesKey("new_release_added_artists")
 val DiscoverGroupExpandedKey = booleanPreferencesKey("discover_group_expanded")
 
 // Sync cooldown in seconds (30 minutes)
@@ -314,6 +319,7 @@ enum class SongFilter {
 }
 
 enum class ArtistFilter {
+    ALERTS,
     LIBRARY,
     LIKED,
 }

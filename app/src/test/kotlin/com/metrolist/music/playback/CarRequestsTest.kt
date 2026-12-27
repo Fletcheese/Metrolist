@@ -19,6 +19,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.util.concurrent.ListenableFuture
+import com.metrolist.innertube.pages.HomePage
+import com.metrolist.music.R
 import com.metrolist.music.constants.AndroidAutoMyMusicPlaylistKey
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.db.MusicDatabase
@@ -33,6 +35,7 @@ import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.QueueBoard
 import com.metrolist.music.playback.queues.ListQueue
+import com.metrolist.music.utils.NewReleaseMix
 import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +55,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.time.LocalDateTime
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -205,14 +209,36 @@ class CarRequestsTest {
         add(songsILike, "a")
         val tab = children(MusicService.PLAYLIST)
         assertEquals(
-            listOf(MyMusic.MEDIA_ID, "playlist/LPlike/", "playlist/LPch/", "playlist/LPgym/", AA_DISCOVER, AA_DISCOVER_MIX, "playlist/LP_LIKED", "playlist/LP_DOWNLOADED"),
+            listOf(MyMusic.MEDIA_ID, "playlist/LPlike/", "playlist/LPch/", "playlist/LPgym/", AA_DISCOVER, AA_DISCOVER_MIX, AA_NEW_RELEASE_MIX, "playlist/LP_LIKED", "playlist/LP_DOWNLOADED"),
             tab.map { it.mediaId },
         )
-        assertEquals(List(4) { true } + List(4) { false }, tab.map { it.mediaMetadata.isPlayable })
-        assertEquals(List(4) { false } + List(4) { true }, tab.map { it.mediaMetadata.isBrowsable })
+        assertEquals(List(4) { true } + List(5) { false }, tab.map { it.mediaMetadata.isPlayable })
+        assertEquals(List(4) { false } + List(5) { true }, tab.map { it.mediaMetadata.isBrowsable })
         assertEquals(songsILike.name, tab.first().mediaMetadata.subtitle)
         // A page at a time gives the same list.
         assertEquals(tab.map { it.mediaId }, (0..2).flatMap { children(MusicService.PLAYLIST, it, 3) }.map { it.mediaId })
+    }
+
+    @Test
+    fun `New Release Mix says so when there is none, and nothing else plays for it`() {
+        add(gym, "New Release Mix Tape")
+        val realHome = NewReleaseMix.home
+        try {
+            for ((home, text) in listOf(
+                Result.success(HomePage(null, emptyList())) to R.string.new_release_mix_not_found,
+                Result.failure<HomePage>(IOException("no network")) to R.string.account_mix_unreachable,
+            )) {
+                NewReleaseMix.home = { home }
+                val message = children(AA_NEW_RELEASE_MIX).single()
+                assertEquals("s$text", message.mediaMetadata.title)
+                assertFalse(message.mediaMetadata.isPlayable!!)
+                assertTrue(children(message.mediaId).isEmpty())
+                assertNull(songsSet(voiceRequest("play new release mix")))
+            }
+            assertTrue(started.isEmpty() && resumed.isEmpty() && singles.isEmpty())
+        } finally {
+            NewReleaseMix.home = realHome
+        }
     }
 
     @Test
@@ -420,7 +446,7 @@ class CarRequestsTest {
 private class NamedResources(base: Context) : ContextWrapper(base) {
     private val named = object : Resources(base.assets, base.resources.displayMetrics, base.resources.configuration) {
         override fun getText(id: Int): CharSequence = "s$id"
-        override fun getString(id: Int): String = "s$id"
+        override fun getString(id: Int): String = if (id == R.string.new_release_mix) "New Release Mix" else "s$id"
         override fun getString(id: Int, vararg formatArgs: Any?): String = "s$id"
         override fun getQuantityString(id: Int, quantity: Int, vararg formatArgs: Any?): String = "$quantity"
         override fun getResourcePackageName(resid: Int): String = "app"

@@ -89,7 +89,7 @@ fun LibraryArtistsScreen(
     val coroutineScope = rememberCoroutineScope()
     var viewType by rememberEnumPreference(ArtistViewTypeKey, LibraryViewType.GRID)
 
-    var filter by rememberEnumPreference(ArtistFilterKey, ArtistFilter.LIKED)
+    var filter by rememberEnumPreference(ArtistFilterKey, ArtistFilter.ALERTS)
     val (sortType, onSortTypeChange) = rememberEnumPreference(
         ArtistSortTypeKey,
         ArtistSortType.CREATE_DATE
@@ -114,6 +114,7 @@ fun LibraryArtistsScreen(
             ChipsRow(
                 chips =
                 listOf(
+                    ArtistFilter.ALERTS to stringResource(R.string.filter_release_alerts),
                     ArtistFilter.LIKED to stringResource(R.string.filter_liked),
                     ArtistFilter.LIBRARY to stringResource(R.string.filter_library)
                 ),
@@ -146,12 +147,25 @@ fun LibraryArtistsScreen(
 
     LaunchedEffect(scrollToTop?.value) {
         if (scrollToTop?.value == true) {
-            when (viewType) {
+            when (if (filter == ArtistFilter.ALERTS) LibraryViewType.LIST else viewType) {
                 LibraryViewType.LIST -> lazyListState.animateScrollToItem(0)
                 LibraryViewType.GRID -> lazyGridState.animateScrollToItem(0)
             }
             backStackEntry?.savedStateHandle?.set("scrollToTop", false)
         }
+    }
+
+    if (filter == ArtistFilter.ALERTS) {
+        ArtistAlertsList(
+            navController = navController,
+            filterContent = filterContent,
+            listState = lazyListState,
+            isSearchActive = isSearchActive,
+            onSearchActiveChange = { isSearchActive = it },
+            searchQuery = searchQuery,
+            onSearchQueryChange = viewModel::updateSearchQuery,
+        )
+        return
     }
 
     val headerContent = @Composable {

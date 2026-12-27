@@ -255,6 +255,7 @@ class MainActivity : FragmentActivity() {
         private const val ACTION_SEARCH = "com.metrolist.music.action.SEARCH"
         private const val ACTION_LIBRARY = "com.metrolist.music.action.LIBRARY"
         const val ACTION_RECOGNITION = "com.metrolist.music.action.RECOGNITION"
+        const val ACTION_NEW_RELEASES = "com.metrolist.music.action.NEW_RELEASES"
         const val ACTION_OPEN_WIDGET_TARGET = "com.metrolist.music.action.OPEN_WIDGET_TARGET"
         const val EXTRA_AUTO_START_RECOGNITION = "auto_start_recognition"
         const val EXTRA_WIDGET_TARGET_TYPE = "widget_target_type"
@@ -1068,12 +1069,14 @@ class MainActivity : FragmentActivity() {
                         handleVoicePlayIntent(pendingIntent!!)
                         handleWidgetTargetIntent(pendingIntent!!, navController)
                         handleRecognitionIntent(pendingIntent!!, navController)
+                        handleNewReleasesIntent(pendingIntent!!, navController)
                         handleDeepLinkIntent(pendingIntent!!, navController)
                         pendingIntent = null
                     } else {
                         handleVoicePlayIntent(intent)
                         handleWidgetTargetIntent(intent, navController)
                         handleRecognitionIntent(intent, navController)
+                        handleNewReleasesIntent(intent, navController)
                         handleDeepLinkIntent(intent, navController)
                     }
                 }
@@ -1084,6 +1087,7 @@ class MainActivity : FragmentActivity() {
                             handleVoicePlayIntent(intent)
                             handleWidgetTargetIntent(intent, navController)
                             handleRecognitionIntent(intent, navController)
+                            handleNewReleasesIntent(intent, navController)
                             handleDeepLinkIntent(intent, navController)
                         }
 
@@ -1663,6 +1667,16 @@ class MainActivity : FragmentActivity() {
         navController.navigate(if (autoStart) "recognition?autoStart=true" else "recognition") {
             launchSingleTop = true
         }
+    }
+
+    /** Opens the New releases list from its notification. */
+    private fun handleNewReleasesIntent(
+        intent: Intent,
+        navController: NavHostController,
+    ) {
+        if (intent.action != ACTION_NEW_RELEASES) return
+        intent.action = null
+        navController.navigate("artist_releases") { launchSingleTop = true }
     }
 
     /**

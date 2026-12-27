@@ -34,8 +34,13 @@ fun LibraryArtistListItem(
     modifier: Modifier = Modifier
 ) {
     val navController = LocalNavController.current
+    val alertsOn = rememberReleaseAlertsOn(artist.id)
     ArtistListItem(
         artist = artist,
+        badges = {
+            if (artist.artist.bookmarkedAt != null) Icon.Favorite()
+            if (alertsOn) ReleaseAlertBadge()
+        },
         trailingContent = {
             androidx.compose.material3.IconButton(
                 onClick = {
@@ -71,8 +76,13 @@ fun LibraryArtistGridItem(
     modifier: Modifier = Modifier
 ) {
     val navController = LocalNavController.current
+    val alertsOn = rememberReleaseAlertsOn(artist.id)
     ArtistGridItem(
         artist = artist,
+        badges = {
+            if (artist.artist.bookmarkedAt != null) Icon.Favorite()
+            if (alertsOn) ReleaseAlertBadge()
+        },
         fillMaxWidth = true,
         modifier = modifier
             .fillMaxWidth()

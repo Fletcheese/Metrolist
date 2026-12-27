@@ -55,6 +55,8 @@ import com.metrolist.music.extensions.reversed
 import com.metrolist.music.extensions.toSQLiteQuery
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.newreleases.AlertArtistRow
+import com.metrolist.music.newreleases.PlaylistArtistSong
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.ArtistNameAliases
 import kotlinx.coroutines.flow.Flow
@@ -143,6 +145,21 @@ interface DatabaseDao {
 
     @Query("SELECT * FROM album WHERE isUploaded = 1 ORDER BY title")
     suspend fun uploadedAlbumEntitiesByNameAsc(): List<AlbumEntity>
+
+    /** Every artist, without the page stored in its row. */
+    @Query(
+        "SELECT id, name, thumbnailUrl, bookmarkedAt IS NOT NULL AS followed, isLocal, isPodcastChannel " +
+            "FROM artist ORDER BY name COLLATE NOCASE",
+    )
+    fun alertArtistRows(): Flow<List<AlertArtistRow>>
+
+    /** The artists of each song in a playlist, podcast episodes left out. */
+    @Query(
+        "SELECT sam.artistId AS artistId, song.id AS songId, song.title AS title FROM playlist_song_map psm " +
+            "JOIN song ON song.id = psm.songId JOIN song_artist_map sam ON sam.songId = song.id " +
+            "WHERE psm.playlistId = :playlistId AND song.isEpisode = 0",
+    )
+    fun playlistArtistSongs(playlistId: String): Flow<List<PlaylistArtistSong>>
 
     @Query("SELECT * FROM artist WHERE id = :artistId LIMIT 1")
     suspend fun artistEntity(artistId: String): ArtistEntity?

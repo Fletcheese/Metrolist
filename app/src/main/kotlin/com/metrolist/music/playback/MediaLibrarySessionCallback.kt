@@ -96,7 +96,9 @@ import com.metrolist.music.ui.screens.settings.DefaultAndroidAutoSectionsRaw
 import com.metrolist.music.ui.screens.settings.deserializeSections
 import com.metrolist.music.utils.DiscoverGenres
 import com.metrolist.music.utils.DiscoverStart
+import com.metrolist.music.utils.AccountMix
 import com.metrolist.music.utils.DiscoverMix
+import com.metrolist.music.utils.NewReleaseMix
 import androidx.media3.session.MediaConstants
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -620,6 +622,15 @@ constructor(
                             ?.let { youtubePlaylistChildren("${MusicService.YOUTUBE_PLAYLIST}/$it", it) }
                             ?: emptyList()
 
+                    // Nothing stands in for this one, so an empty folder says why it is empty.
+                    AA_NEW_RELEASE_MIX ->
+                        when (val found = NewReleaseMix.lookup(context)) {
+                            is AccountMix.Lookup.Found ->
+                                youtubePlaylistChildren("${MusicService.YOUTUBE_PLAYLIST}/${found.playlistId}", found.playlistId)
+                            AccountMix.Lookup.NotOffered -> listOf(newReleaseMixMessage(NewReleaseMix.notOffered))
+                            AccountMix.Lookup.Unreachable -> listOf(newReleaseMixMessage(R.string.account_mix_unreachable))
+                        }
+
                     // FletchTunes Discover group (row 236): one playable item per genre or mood
                     // row, so a single tap resolves its playlist and plays it from the top as
                     // its own queue (resolveMediaItems, AA_DISCOVER). Shuffle is the player's
@@ -785,7 +796,7 @@ constructor(
 
     /**
      * My music, then the library's playlists by name, each playing with one tap (row 81), then the
-     * Discover group, Discover Mix, Liked songs and Downloaded songs, which open.
+     * Discover group, Discover Mix, New Release Mix, Liked songs and Downloaded songs, which open.
      */
     private suspend fun loadPlaylistContainers(request: AndroidAutoPageRequest): List<MediaItem> {
         val likedSongCount = database.likedSongsCount().first()
@@ -814,6 +825,13 @@ constructor(
                 MediaMetadata.MEDIA_TYPE_PLAYLIST,
             ),
             browsableMediaItem(
+                AA_NEW_RELEASE_MIX,
+                context.getString(R.string.new_release_mix),
+                null,
+                drawableUri(R.drawable.explore_outlined),
+                MediaMetadata.MEDIA_TYPE_PLAYLIST,
+            ),
+            browsableMediaItem(
                 "${MusicService.PLAYLIST}/${PlaylistEntity.LIKED_PLAYLIST_ID}",
                 context.getString(R.string.liked_songs),
                 context.resources.getQuantityString(R.plurals.n_song, likedSongCount, likedSongCount),
@@ -834,6 +852,9 @@ constructor(
         )
         return (listOfNotNull(myMusicItem()) + playlists + builtInItems).drop(request.offset).take(request.limit)
     }
+
+    private fun newReleaseMixMessage(text: Int) =
+        browsableMediaItem("$AA_NEW_RELEASE_MIX/message", context.getString(text), null, drawableUri(R.drawable.info))
 
     /** The playlist behind My music, or null if there is none (then the car does not show the item). */
     private suspend fun myMusicPlaylist(): Playlist? =
@@ -1444,15 +1465,22 @@ constructor(
             listOf("Downloads", "Downloaded", context.getString(R.string.downloaded_songs))
                 .forEach { targets += it to "${MusicService.PLAYLIST}/${PlaylistEntity.DOWNLOADED_PLAYLIST_ID}" }
             targets += context.getString(R.string.discover_mix) to AA_DISCOVER_MIX
+            targets += context.getString(R.string.new_release_mix) to AA_NEW_RELEASE_MIX
             database.playlistsByCreateDateAsc().first().forEach {
                 targets += it.playlist.name to "${MusicService.PLAYLIST}/${it.playlist.id}"
             }
             VoiceNameMatcher.bestIndex(voice.name, targets.map { it.first }, strict)?.let { index ->
                 val target = targets[index].second
                 logVoiceMatch("playlist", targets[index].first)
+                val mix =
+                    when (target) {
+                        AA_DISCOVER_MIX -> DiscoverMix
+                        AA_NEW_RELEASE_MIX -> NewReleaseMix
+                        else -> null
+                    }
                 val mediaId =
-                    if (target == AA_DISCOVER_MIX) {
-                        DiscoverMix.playlistId(context)?.let { "${MusicService.YOUTUBE_PLAYLIST}/$it/$leaf" }
+                    if (mix != null) {
+                        mix.playlistId(context)?.let { "${MusicService.YOUTUBE_PLAYLIST}/$it/$leaf" }
                     } else {
                         "$target/$leaf"
                     }
@@ -1460,6 +1488,8 @@ constructor(
                     val result = resolveMediaItems(listOf(MediaItem.Builder().setMediaId(mediaId).build()), 0, startPositionMs)
                     if (result.mediaItems.isNotEmpty()) return result
                 }
+                // Not offered: a song search for its name would play something else.
+                if (mix == NewReleaseMix) return MediaItemsWithStartPosition(emptyList(), 0, startPositionMs)
             }
         }
 
@@ -1701,6 +1731,7 @@ constructor(
 /** FletchTunes browse-tree nodes, kept here rather than in MusicService. */
 internal const val AA_QUEUES = "queues"
 internal const val AA_DISCOVER_MIX = "discover_mix"
+internal const val AA_NEW_RELEASE_MIX = "new_release_mix"
 internal const val AA_DISCOVER = "discover"
 
 /** A playable Discover row in the car: one tap plays its playlist (row 236). */
@@ -1746,6 +1777,8 @@ internal fun isBrowsableMediaId(mediaId: String): Boolean =
     mediaId == MusicService.ROOT ||
         mediaId == AA_QUEUES ||
         mediaId == AA_DISCOVER_MIX ||
+        mediaId == AA_NEW_RELEASE_MIX ||
+        mediaId.startsWith("$AA_NEW_RELEASE_MIX/") ||
         mediaId == AA_DISCOVER ||
         mediaId.startsWith("$AA_DISCOVER/") ||
         mediaId == MusicService.SONG ||

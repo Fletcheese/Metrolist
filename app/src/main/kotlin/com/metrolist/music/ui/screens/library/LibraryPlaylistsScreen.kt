@@ -89,6 +89,7 @@ import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
 import androidx.compose.ui.platform.LocalContext
 import com.metrolist.music.utils.DiscoverMix
+import com.metrolist.music.utils.NewReleaseMix
 import com.metrolist.music.utils.DiscoverGenres
 import com.metrolist.music.LocalPlayerConnection
 import android.widget.Toast
@@ -220,6 +221,16 @@ fun LibraryPlaylistsScreen(
             songThumbnails = emptyList(),
         )
 
+    val newReleaseMixPlaylist =
+        Playlist(
+            playlist = PlaylistEntity(
+                id = UUID.randomUUID().toString(),
+                name = stringResource(R.string.new_release_mix)
+            ),
+            songCount = 0,
+            songThumbnails = emptyList(),
+        )
+
     val context = LocalContext.current
     val (innerTubeCookie) = rememberPreference(InnerTubeCookieKey, "")
     val isLoggedIn = remember(innerTubeCookie) {
@@ -230,6 +241,8 @@ fun LibraryPlaylistsScreen(
     val downloadedCounts by viewModel.downloadedCounts.collectAsStateWithLifecycle()
 
     val showDiscoverMix = isOnline && isLoggedIn && matchesNormalizedQuery(normalizedQuery, discoverMixPlaylist.playlist.name)
+
+    val showNewReleaseMix = isOnline && isLoggedIn && matchesNormalizedQuery(normalizedQuery, newReleaseMixPlaylist.playlist.name)
 
     // FletchTunes "Discover" group: genre and mood rows resolved live on tap (utils/DiscoverGenres.kt).
     val (discoverExpanded, onDiscoverExpandedChange) = rememberPreference(DiscoverGroupExpandedKey, true)
@@ -251,8 +264,9 @@ fun LibraryPlaylistsScreen(
     }
 
     val openRoute: (String) -> Unit = { route ->
-        if (route == DiscoverMix.ROUTE) {
-            coroutineScope.launch { DiscoverMix.open(context, navController) }
+        val mix = listOf(DiscoverMix, NewReleaseMix).firstOrNull { it.route == route }
+        if (mix != null) {
+            coroutineScope.launch { mix.open(context, navController) }
         } else if (route.startsWith(DiscoverGenres.ROUTE_PREFIX)) {
             val rowId = route.removePrefix(DiscoverGenres.ROUTE_PREFIX)
             if (playerConnection == null) {
@@ -334,6 +348,7 @@ fun LibraryPlaylistsScreen(
         showDiscoverHeader,
         discoverRows,
         showDiscoverMix,
+        showNewReleaseMix,
         showLikedPlaylist,
         showDownloadedPlaylist,
         showCachedPlaylists,
@@ -372,7 +387,17 @@ fun LibraryPlaylistsScreen(
                         key = "discoverMixPlaylist",
                         playlist = discoverMixPlaylist,
                         autoPlaylist = true,
-                        route = DiscoverMix.ROUTE,
+                        route = DiscoverMix.route,
+                    ),
+                )
+            }
+            if (showNewReleaseMix) {
+                add(
+                    VisiblePlaylistItem(
+                        key = "newReleaseMixPlaylist",
+                        playlist = newReleaseMixPlaylist,
+                        autoPlaylist = true,
+                        route = NewReleaseMix.route,
                     ),
                 )
             }

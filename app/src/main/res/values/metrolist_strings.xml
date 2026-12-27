@@ -1113,4 +1113,59 @@
     <string name="mark_watched">Mark watched</string>
     <string name="mark_watched_desc">Hide it and take it out of your queues</string>
     <string name="marked_watched">Marked watched</string>
+    <!-- FletchTunes row 280: New Release Mix, and alerts for new releases -->
+    <string name="new_release_mix">New Release Mix</string>
+    <string name="new_release_mix_finding">Finding your New Release Mix…</string>
+    <string name="new_release_mix_not_found">YouTube Music didn\'t offer a New Release Mix for this account</string>
+    <string name="account_mix_unreachable">YouTube Music could not be reached</string>
+    <string name="filter_release_alerts">Release alerts</string>
+    <string name="new_releases">New releases</string>
+    <string name="new_releases_channel_desc">New albums and singles by the artists on your list, at most about once a day</string>
+    <plurals name="new_releases_found">
+        <item quantity="one">%d new release</item>
+        <item quantity="other">%d new releases</item>
+    </plurals>
+    <string name="new_releases_more">and %d more</string>
+    <string name="new_releases_row_desc">Albums and singles found by the daily check</string>
+    <string name="new_releases_empty">Nothing new yet. The first check of an artist only notes what is already out</string>
+    <string name="new_releases_not_checked">Not checked yet</string>
+    <!-- %1$s: e.g. "3 hours ago" -->
+    <string name="new_releases_checked">Last checked %1$s</string>
+    <string name="new_releases_checking">Checking, a few at a time: %1$d of %2$d artists done</string>
+    <plurals name="new_releases_failed">
+        <item quantity="one">%d artist could not be checked and is tried again in the next check</item>
+        <item quantity="other">%d artists could not be checked and are tried again in the next check</item>
+    </plurals>
+    <!-- %1$s: e.g. "in 30 minutes" -->
+    <string name="new_releases_stopped">The last try could not reach YouTube Music. Next try %1$s</string>
+    <string name="new_releases_check_now">Check now</string>
+    <string name="new_releases_check_started">Checking in the background</string>
+    <string name="new_releases_check_not_needed">Already checking, or checked within the last hour</string>
+    <string name="new_releases_notifications_off">Notifications for new releases are turned off on this phone. Tap to turn them on</string>
+    <string name="release_alert_followed">You follow them.</string>
+    <string name="release_alert_added">You added them.</string>
+    <string name="release_alert_not_followed">Not followed.</string>
+    <string name="release_alert_muted">Muted by you: no alerts.</string>
+    <!-- %2$s: the playlist, e.g. Songs I like -->
+    <plurals name="release_alert_songs">
+        <item quantity="one">%1$d song in %2$s.</item>
+        <item quantity="other">%1$d songs in %2$s.</item>
+    </plurals>
+    <plurals name="release_alert_songs_needed">
+        <item quantity="one">%1$d song in %2$s (%3$d needed).</item>
+        <item quantity="other">%1$d songs in %2$s (%3$d needed).</item>
+    </plurals>
+    <string name="release_alert_no_songs">No songs in %1$s.</string>
+    <string name="release_alert_no_songs_needed">No songs in %1$s (%2$d needed).</string>
+    <string name="release_alert_no_page">Can\'t be checked: no YouTube Music artist page.</string>
+    <string name="release_alert_podcast_channel">Can\'t be checked: a podcast channel, not an artist.</string>
+    <string name="release_alert_check_failed">The last check of this artist failed.</string>
+    <string name="release_alerts_on">Alerts on</string>
+    <string name="release_alerts_not_checkable">On your list, but can\'t be checked</string>
+    <string name="release_alerts_muted">Muted</string>
+    <string name="release_alerts_off">Not on your list</string>
+    <string name="release_alerts_turn_on">Turn on release alerts</string>
+    <string name="release_alerts_turn_off">Turn off release alerts</string>
+    <string name="release_alerts_no_playlist">There is no playlist called Songs I like, so only artists you follow or add count.</string>
+    <string name="release_alerts_search_hint">Search to find any other artist and add them.</string>
 </resources>

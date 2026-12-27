@@ -1,0 +1,240 @@
+/**
+ * Metrolist Project (C) 2026
+ * Licensed under GPL-3.0 | See git history for contributors
+ */
+
+package com.metrolist.music.ui.screens.library
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import coil3.compose.AsyncImage
+import com.metrolist.music.LocalPlayerAwareWindowInsets
+import com.metrolist.music.R
+import com.metrolist.music.constants.CONTENT_TYPE_ARTIST
+import com.metrolist.music.constants.CONTENT_TYPE_HEADER
+import com.metrolist.music.constants.ListThumbnailSize
+import com.metrolist.music.newreleases.AlertState
+import com.metrolist.music.newreleases.ArtistAlert
+import com.metrolist.music.newreleases.ArtistRecord
+import com.metrolist.music.ui.component.LibrarySearchEmptyPlaceholder
+import com.metrolist.music.ui.component.LibrarySearchHeader
+import com.metrolist.music.ui.component.ReleaseAlertToggle
+import com.metrolist.music.ui.component.reasonText
+import com.metrolist.music.ui.component.rememberNewReleases
+import com.metrolist.music.ui.utils.resize
+import com.metrolist.music.utils.ArtistNameAliases
+
+/** FletchTunes (row 280): the Artists pill's "Release alerts" list, each artist with the reasons and a bell. */
+@Composable
+fun ArtistAlertsList(
+    navController: NavController,
+    filterContent: @Composable () -> Unit,
+    listState: LazyListState,
+    isSearchActive: Boolean,
+    onSearchActiveChange: (Boolean) -> Unit,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+) {
+    val newReleases = rememberNewReleases()
+    val artists by newReleases.artists.collectAsStateWithLifecycle()
+    val state by newReleases.state.collectAsStateWithLifecycle()
+    val sections = remember(artists, searchQuery) { artists?.sections(searchQuery) }
+    val onCount = remember(artists) { artists?.artists?.count { it.state == AlertState.ON } ?: 0 }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item(key = "filter", contentType = CONTENT_TYPE_HEADER) { filterContent() }
+
+        item(key = "header", contentType = CONTENT_TYPE_HEADER) {
+            LibrarySearchHeader(
+                isSearchActive = isSearchActive,
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                onBack = {
+                    onSearchActiveChange(false)
+                    onSearchQueryChange("")
+                },
+                keyboardController = LocalSoftwareKeyboardController.current,
+                modifier = Modifier.padding(start = 16.dp),
+            ) {
+                Text(
+                    text = "${stringResource(R.string.release_alerts_on)}: ${pluralStringResource(R.plurals.n_artist, onCount, onCount)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+                Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = { onSearchActiveChange(true) },
+                    modifier = Modifier.padding(end = 8.dp).size(40.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.search),
+                        contentDescription = stringResource(R.string.search),
+                    )
+                }
+            }
+        }
+
+        val shown = sections ?: return@LazyColumn
+
+        if (searchQuery.isBlank()) {
+            item(key = "new_releases", contentType = CONTENT_TYPE_HEADER) {
+                NewReleasesRow { navController.navigate("artist_releases") }
+            }
+            if (artists?.playlist == null) {
+                item(key = "no_playlist") { Note(stringResource(R.string.release_alerts_no_playlist)) }
+            }
+        } else if (shown.isEmpty()) {
+            item(key = "empty_placeholder") {
+                LibrarySearchEmptyPlaceholder(icon = R.drawable.search, text = stringResource(R.string.no_results_found))
+            }
+        }
+
+        shown.forEach { (alertState, list) ->
+            item(key = "section_$alertState", contentType = CONTENT_TYPE_HEADER) {
+                Text(
+                    text = "${stringResource(alertState.heading())} (${list.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                )
+            }
+            items(items = list, key = { it.id }, contentType = { CONTENT_TYPE_ARTIST }) { alert ->
+                ArtistAlertRow(
+                    alert = alert,
+                    playlist = artists?.playlist,
+                    // Null until the file is read, which must not look like "not checked".
+                    record = state?.let { it.artists[alert.id] ?: ArtistRecord() },
+                    onChange = { newReleases.setAlerts(alert, it) },
+                    onClick = { navController.navigate("artist/${alert.id}") },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
+
+        if (searchQuery.isBlank()) {
+            item(key = "search_hint") { Note(stringResource(R.string.release_alerts_search_hint)) }
+        }
+    }
+}
+
+private fun AlertState.heading() =
+    when (this) {
+        AlertState.ON -> R.string.release_alerts_on
+        AlertState.NOT_CHECKABLE -> R.string.release_alerts_not_checkable
+        AlertState.MUTED -> R.string.release_alerts_muted
+        AlertState.OFF -> R.string.release_alerts_off
+    }
+
+@Composable
+private fun Note(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.secondary,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+}
+
+@Composable
+private fun NewReleasesRow(onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Icon(painterResource(R.drawable.notification), contentDescription = null)
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.new_releases), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.new_releases_row_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+        }
+        Icon(painterResource(R.drawable.navigate_next), contentDescription = null)
+    }
+}
+
+@Composable
+private fun ArtistAlertRow(
+    alert: ArtistAlert,
+    playlist: String?,
+    record: ArtistRecord?,
+    onChange: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+    ) {
+        AsyncImage(
+            model = alert.artist.thumbnailUrl?.resize(144, 144),
+            contentDescription = null,
+            modifier = Modifier.size(ListThumbnailSize).clip(CircleShape),
+        )
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(
+                text = ArtistNameAliases.resolve(alert.id, alert.artist.name),
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = alert.reasonText(playlist),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+            if (alert.state == AlertState.ON && record != null) {
+                if (record.failures > 0) {
+                    Text(
+                        text = stringResource(R.string.release_alert_check_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (record.checkedAt == 0L) {
+                    Text(
+                        text = stringResource(R.string.new_releases_not_checked),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+            }
+        }
+        ReleaseAlertToggle(alert, onChange)
+    }
+}
