@@ -140,7 +140,7 @@ object SearchSuggestionPage {
                             ?.watchPlaylistEndpoint ?: return null,
                 )
             }
-            renderer.isSong -> {
+            renderer.isSong && !renderer.isAlbum -> {
                 val metadataRuns = renderer.flexColumns
                     .drop(1)
                     .flatMap { it.musicResponsiveListItemFlexColumnRenderer.text?.runs.orEmpty() }
@@ -249,16 +249,7 @@ object SearchSuggestionPage {
                         ?.splitBySeparator() ?: return null
                 AlbumItem(
                     browseId = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
-                    playlistId =
-                        renderer.menu
-                            ?.menuRenderer
-                            ?.items
-                            ?.find {
-                                it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE"
-                            }?.menuNavigationItemRenderer
-                            ?.navigationEndpoint
-                            ?.watchPlaylistEndpoint
-                            ?.playlistId ?: return null,
+                    playlistId = renderer.albumPlaylistId,
                     title =
                         renderer.flexColumns
                             .firstOrNull()

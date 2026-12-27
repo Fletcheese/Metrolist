@@ -1764,8 +1764,8 @@ class MainActivity : FragmentActivity() {
         val songs = YouTube.albumSongs(listId).onFailure { reportException(it) }.getOrNull().orEmpty()
         val album = songs.firstNotNullOfOrNull { it.album } ?: return false
         if (videoId != null && songs.none { it.id == videoId }) return false
-        withContext(Dispatchers.Main) {
-            playerConnection?.playPlaylist(
+        playShared { player ->
+            player.playPlaylist(
                 PlaylistLink.album(album.id, listId, album.name),
                 YouTubeAlbumRadio(listId, startSongId = videoId),
                 atSong = videoId != null,
@@ -1773,6 +1773,20 @@ class MainActivity : FragmentActivity() {
         }
         return true
     }
+
+    /** A link can open the app before it is connected to the player: waits for that, and says so if it does not come. */
+    private suspend fun playShared(play: (PlayerConnection) -> Unit) =
+        withContext(Dispatchers.Main) {
+            val connection =
+                withTimeoutOrNull(10_000L) {
+                    while (playerConnection == null) delay(100)
+                    playerConnection
+                }
+            if (connection != null) play(connection) else sayUnavailable(R.string.link_unavailable)
+        }
+
+    private suspend fun sayUnavailable(message: Int) =
+        withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show() }
 
     private fun handleDeepLinkIntent(
         intent: Intent,
@@ -1850,42 +1864,56 @@ class MainActivity : FragmentActivity() {
                 if (videoId != null) {
                     coroutineScope.launch(Dispatchers.IO) {
                         if (playSharedAlbum(playlistId, videoId)) return@launch
-                        YouTube
-                            .queue(listOf(videoId), playlistId)
-                            .onSuccess { queue ->
-                                withContext(Dispatchers.Main) {
-                                    val song = queue.firstOrNull()?.toMediaMetadata()
-                                    // A song shared from a playlist plays in that playlist's queue,
-                                    // as a tap on it there does.
-                                    playerConnection?.playPlaylist(
-                                        PlaylistLink.shared(playlistId),
-                                        YouTubeQueue(WatchEndpoint(videoId = song?.id, playlistId = playlistId), song),
-                                        atSong = song != null,
-                                    )
-                                }
-                            }.onFailure {
-                                reportException(it)
-                            }
+                        val song =
+                            YouTube
+                                .linkedSong(videoId)
+                                .onFailure { reportException(it) }
+                                .getOrNull()
+                                ?.toMediaMetadata()
+                        if (song == null) {
+                            sayUnavailable(R.string.link_unavailable)
+                            return@launch
+                        }
+                        // A song shared from a playlist plays in that playlist's queue, as a tap on
+                        // it there does.
+                        val link = PlaylistLink.shared(playlistId)
+                        playShared { player ->
+                            player.playPlaylist(
+                                link,
+                                YouTubeQueue(
+                                    WatchEndpoint(videoId = song.id, playlistId = playlistId),
+                                    song,
+                                    playlistOnly = link != null,
+                                ),
+                                atSong = true,
+                            )
+                        }
                     }
                 } else if (playlistId != null) {
                     coroutineScope.launch(Dispatchers.IO) {
                         if (playSharedAlbum(playlistId, null)) return@launch
-                        YouTube
-                            .queue(null, playlistId)
-                            .onSuccess { queue ->
-                                val firstItem = queue.firstOrNull()
-                                withContext(Dispatchers.Main) {
-                                    playerConnection?.playPlaylist(
-                                        PlaylistLink.shared(playlistId),
-                                        YouTubeQueue(
-                                            WatchEndpoint(videoId = firstItem?.id, playlistId = playlistId),
-                                            firstItem?.toMediaMetadata(),
-                                        ),
-                                    )
-                                }
-                            }.onFailure {
-                                reportException(it)
-                            }
+                        val first =
+                            YouTube
+                                .queue(null, playlistId)
+                                .onFailure { reportException(it) }
+                                .getOrNull()
+                                ?.firstOrNull()
+                                ?.toMediaMetadata()
+                        if (first == null) {
+                            sayUnavailable(R.string.playlist_unavailable)
+                            return@launch
+                        }
+                        val link = PlaylistLink.shared(playlistId)
+                        playShared { player ->
+                            player.playPlaylist(
+                                link,
+                                YouTubeQueue(
+                                    WatchEndpoint(videoId = first.id, playlistId = playlistId),
+                                    first,
+                                    playlistOnly = link != null,
+                                ),
+                            )
+                        }
                     }
                 }
             }

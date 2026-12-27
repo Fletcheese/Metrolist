@@ -2,6 +2,7 @@ package com.metrolist.innertube.pages
 
 import com.metrolist.innertube.models.Album
 import com.metrolist.innertube.models.BrowseEndpoint
+import com.metrolist.innertube.models.PlaylistPanelRenderer
 import com.metrolist.innertube.models.PlaylistPanelVideoRenderer
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.WatchEndpoint
@@ -30,6 +31,15 @@ object NextPage {
             ?: PodcastPage.podcastIdFromMenu(renderer.menu)?.let { id ->
                 Album(name = renderer.longBylineText?.runs?.firstOrNull()?.text.orEmpty(), id = id)
             }
+
+    /** A queue row's song: the version in [wanted] if the row has it, else the one YouTube lists. */
+    fun fromPanelContent(
+        content: PlaylistPanelRenderer.Content,
+        wanted: Collection<String> = emptyList(),
+    ): SongItem? =
+        content.versions
+            .sortedByDescending { it.videoId in wanted }
+            .firstNotNullOfOrNull(::fromPlaylistPanelVideoRenderer)
 
     fun fromPlaylistPanelVideoRenderer(renderer: PlaylistPanelVideoRenderer): SongItem? {
         val longByLineRuns = renderer.longBylineText?.runs?.splitBySeparator() ?: return null

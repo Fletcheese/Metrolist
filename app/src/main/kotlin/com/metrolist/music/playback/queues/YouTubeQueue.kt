@@ -27,6 +27,11 @@ class YouTubeQueue(
      * [endpoint] names the list it was shown in (an artist's songs).
      */
     private val songOnly: Boolean = false,
+    /**
+     * FletchTunes: [endpoint] names a playlist whose queue holds that playlist and nothing else (a
+     * shared link). [preloadItem] goes first if the playlist does not have it.
+     */
+    private val playlistOnly: Boolean = false,
 ) : Queue {
     private var continuation: String? = null
     private var retryCount = 0
@@ -101,6 +106,7 @@ class YouTubeQueue(
                     continuation = nextResult.continuation
                     retryCount = 0
                     val mediaItems = items.map { it.toMediaItem() }
+                    if (playlistOnly) return@withContext playlistStatus(nextResult, mediaItems)
                     val currentIndex = nextResult.currentIndex ?: 0
                     // How many leading songs belong to what the user started; the rest are
                     // suggestions. A song radio keeps just the song; a playlist or album keeps
@@ -132,6 +138,18 @@ class YouTubeQueue(
             }
             throw lastException ?: Exception("Failed to get initial status")
         }
+    }
+
+    private fun playlistStatus(result: NextResult, mediaItems: List<MediaItem>): Queue.Status {
+        val radioAt = result.automixStartIndex ?: mediaItems.size
+        if (result.automixStartIndex != null) pagesAreSuggestions = true
+        val playlist = mediaItems.take(radioAt)
+        val radio = mediaItems.drop(radioAt)
+        val song = preloadItem
+        if (song != null && playlist.getOrNull(result.currentIndex ?: 0)?.mediaId != song.id) {
+            return Queue.Status(result.title, listOf(song.toMediaItem()) + playlist, 0, suggestions = radio)
+        }
+        return Queue.Status(result.title, playlist, result.currentIndex ?: 0, suggestions = radio)
     }
 
     // Only a boundary after the selected song counts; otherwise keep the whole page.

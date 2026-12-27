@@ -131,6 +131,53 @@ class SharedLinkTest {
         assertEquals(listOf("b", "c"), status.suggestions.map { it.mediaId })
     }
 
+    @Test
+    fun aSharedPlaylistsQueueHoldsOnlyThatPlaylist() = runBlocking {
+        playlistWithRadio { wrapped(it, counterpart = "${it}Video") }
+        val queue = sharedPlaylist("p30")
+        val status = queue.getInitialStatus()
+        assertEquals(playlist, status.items.map { it.mediaId })
+        assertEquals(29, status.mediaItemIndex)
+        assertEquals(48, status.suggestions.size)
+        assertEquals(true, queue.nextPagesAreSuggestions())
+    }
+
+    @Test
+    fun aSharedSongThePlaylistLacksGoesBeforeThePlaylist() = runBlocking {
+        playlistWithRadio { video(it, selected = it == "p1") }
+        val status = sharedPlaylist("x").getInitialStatus()
+        assertEquals(listOf("x") + playlist, status.items.map { it.mediaId })
+        assertEquals(0, status.mediaItemIndex)
+    }
+
+    @Test
+    fun aPlaylistWithNothingReadableDoesNotBecomeItsRadio() = runBlocking {
+        playlistWithRadio { video(it, length = false) }
+        assertEquals(listOf("p30"), sharedPlaylist("p30").getInitialStatus().items.map { it.mediaId })
+    }
+
+    private fun sharedPlaylist(songId: String) =
+        YouTubeQueue(WatchEndpoint(videoId = songId, playlistId = "PL1"), song(songId), playlistOnly = true)
+
+    @Test
+    fun aLinkedSongMissingFromTheFirstAnswerIsTakenFromItsWatchPage() = runBlocking {
+        answer = { path, _ -> if (path == "next") watchAnswer(listOf(wrapped("a", "aVideo", selected = true), video("b"))) else queueAnswer() }
+        assertEquals("a", YouTube.linkedSong("a").getOrThrow()?.id)
+        assertEquals("aVideo", YouTube.linkedSong("aVideo").getOrThrow()?.id)
+    }
+
+    @Test
+    fun aBlockedSongIsNotPlayable() = runBlocking {
+        answer = { path, _ ->
+            if (path == "next") {
+                watchAnswer(listOf(video("a", selected = true)))
+            } else {
+                queueAnswer(video("a", length = false).replace(""""selected"""", """"unplayableText":{"runs":[{"text":"Blocked"}]},"selected""""))
+            }
+        }
+        assertEquals(null, YouTube.linkedSong("a").getOrThrow())
+    }
+
     // --- An album in online search ---
 
     private fun albumRow(
