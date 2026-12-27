@@ -177,6 +177,8 @@ data class AlertLibrary(
     val songs: List<PlaylistArtistSong>,
     val albumArtists: List<AlbumArtistRow> = emptyList(),
     val albumTracks: List<AlbumTrack> = emptyList(),
+    /** Albums that two or more songs of the playlist are from. */
+    val albumsInPlaylist: List<String> = emptyList(),
 ) {
     val songCounts: Map<String, Int> by lazy { songs.groupBy { it.artistId }.mapValues { (_, songs) -> distinctSongs(songs) } }
 
@@ -196,6 +198,36 @@ data class AlertLibrary(
                 )
             }
     }
+
+    /** Of [albumsInPlaylist], those whose track list decides something and is not in the library. */
+    val unread: List<String> by lazy {
+        val settled = albumArtists.filter { it.liked || isComplete(it) }.mapTo(HashSet()) { it.albumId }
+        albumsInPlaylist.filter { it !in settled && ReleaseListSync.ID.matches(it) }
+    }
+
+    /** With the track lists read for it where the library has none. */
+    fun with(lists: AlbumLists): AlertLibrary {
+        val read = unread.mapNotNull { id -> lists.albums[id]?.takeIf { it.tracks.isNotEmpty() }?.let { id to it } }.toMap()
+        if (read.isEmpty()) return this
+        val known = rows.mapTo(HashSet()) { it.id }
+        return copy(
+            rows =
+                rows +
+                    read.values.flatMap { it.artists }.distinctBy { it.id }.filter { it.id !in known }.map {
+                        AlertArtistRow(it.id, it.name, null, followed = false, isLocal = false, isPodcastChannel = false)
+                    },
+            albumArtists =
+                albumArtists.filter { it.albumId !in read } +
+                    read.flatMap { (id, album) ->
+                        album.artists.map { AlbumArtistRow(id, album.title, liked = false, album.tracks.size, it.id, it.name) }
+                    },
+            albumTracks =
+                albumTracks.filter { it.albumId !in read } +
+                    read.flatMap { (id, album) -> album.tracks.map { AlbumTrack(id, it.id, it.title) } },
+        )
+    }
+
+    private fun isComplete(album: AlbumArtistRow) = album.songCount > 0 && tracks[album.albumId].orEmpty().size >= album.songCount
 
     private val tracks by lazy { albumTracks.groupBy { it.albumId } }
     private val songIds by lazy { songs.mapTo(HashSet()) { it.songId } }

@@ -72,6 +72,7 @@ class NewReleases
         // Not in a backup: a phone set up from one records what is out first, like a new one.
         private val store = NewReleaseStore(File(context.noBackupFilesDir, "new_releases.json"))
         private val listStore = ReleaseListStore(File(context.noBackupFilesDir, "release_list.json"))
+        private val albumStore = AlbumListStore(File(context.noBackupFilesDir, "album_tracks.json"))
         private val notifier = NewReleaseNotifier(context)
         private val running = Mutex()
         private val importing = Mutex()
@@ -101,6 +102,7 @@ class NewReleases
         init {
             scope.launch(Dispatchers.IO) {
                 store.load()
+                albumStore.load()
                 importChoices()
                 listStore.state.filterNotNull().map { it.choices to it.names }.distinctUntilChanged().collect { mirrorChoices() }
             }
@@ -166,14 +168,16 @@ class NewReleases
                 database.alertArtistRows().distinctUntilChanged(),
                 database.alertAlbumArtists().distinctUntilChanged(),
                 countedPlaylist(),
-            ) { rows, albumArtists, counted ->
-                AlertLibrary(rows, counted.name, counted.songs, albumArtists, counted.albumTracks)
+                albumStore.state.filterNotNull().distinctUntilChanged(),
+            ) { rows, albumArtists, counted, lists ->
+                AlertLibrary(rows, counted.name, counted.songs, albumArtists, counted.albumTracks, counted.albums).with(lists)
             }
 
         private class Counted(
             val name: String? = null,
             val songs: List<PlaylistArtistSong> = emptyList(),
             val albumTracks: List<AlbumTrack> = emptyList(),
+            val albums: List<String> = emptyList(),
         )
 
         /** The name and songs of the playlist whose songs count: the one that is My music in the car. */
@@ -193,7 +197,8 @@ class NewReleases
                     combine(
                         database.playlistArtistSongs(id).distinctUntilChanged(),
                         database.albumTracksInPlaylist(id).distinctUntilChanged(),
-                    ) { songs, tracks -> Counted(spoken, songs, tracks) }
+                        database.albumsInPlaylist(id, least = 2).distinctUntilChanged(),
+                    ) { songs, tracks, albums -> Counted(spoken, songs, tracks, albums) }
                 }
 
         /** The bell. Off is always "muted", so that he stays listed and it can be undone. On needs no choice if there are reasons. */
@@ -211,6 +216,9 @@ class NewReleases
 
         fun setMinSongs(songs: Int) =
             change(ListChange.MIN_SONGS, songs.coerceIn(1, ReleaseList.MAX_SONGS_NEEDED).toString())
+
+        /** Off leaves singles out of the alerts, not out of what is recorded: turning it on again brings none of the old ones. */
+        fun setSingles(on: Boolean) = change(ListChange.SINGLES, if (on) ListChange.ON else ListChange.OFF)
 
         fun setAlertDevice(id: String) = change(ListChange.ALERT_DEVICE, id)
 
@@ -335,12 +343,21 @@ class NewReleases
                     store.update { it.stopped(sync.now()) }
                     NewReleaseChecker.Outcome(NewReleaseChecker.End.STOPPED, 0, 0, 0, "YouTube not reached")
                 }
+            // The round's last bit of work: a few more track lists, for the albums he likes every song of.
+            val albums =
+                if (outcome.end != NewReleaseChecker.End.ROUND_DONE) {
+                    0
+                } else {
+                    albumReader().run(libraryFlow().first().unread, store.load().roundStartedAt)
+                }
             AppLog.event(
                 "releases.run",
                 "end" to outcome.end.name.lowercase(),
                 "checked" to outcome.checked,
                 "failed" to outcome.failed,
                 "new" to outcome.found,
+                "fullLists" to store.load().fullListsRead,
+                "albums" to albums,
                 "why" to outcome.why,
             )
         }
@@ -359,6 +376,25 @@ class NewReleases
             return false
         }
 
+        private fun albumReader() =
+            AlbumListReader(
+                store = albumStore,
+                fetch = { id ->
+                    YouTube.album(id).map { page ->
+                        AlbumList(
+                            title = page.album.title,
+                            artists = page.album.artists.orEmpty().mapNotNull { artist -> artist.id?.let { ReleaseArtist(it, artist.name) } },
+                            tracks = page.songs.map { ListedTrack(it.id, it.title) },
+                            readAt = 0,
+                        )
+                    }
+                },
+                pause = ::pause,
+                clock = sync::now,
+            )
+
+        private suspend fun pause() = delay(Random.nextLong(3_000, 5_000))
+
         private fun checker(shared: Boolean) =
             NewReleaseChecker(
                 store = store,
@@ -367,7 +403,12 @@ class NewReleases
                 creditedOn = { albumId ->
                     YouTube.album(albumId, withSongs = false).getOrNull()?.album?.artists?.flatMapTo(HashSet()) { listOfNotNull(it.id, it.name) }
                 },
-                pause = { delay(Random.nextLong(3_000, 5_000)) },
+                fetchList = { YouTube.artistItems(it) },
+                fetchNext = { YouTube.artistItemsContinuation(it) },
+                tracksOf = { albumId -> YouTube.album(albumId).getOrNull()?.songs?.map { it.title } },
+                librarySongs = { database.librarySongsBy(it) },
+                singles = { listStore.load().singles },
+                pause = ::pause,
                 clock = sync::now,
                 canNotify = notifier::canNotify,
                 notify = notifier::show,

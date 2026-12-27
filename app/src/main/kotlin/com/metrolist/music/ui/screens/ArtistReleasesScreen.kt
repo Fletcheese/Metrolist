@@ -49,6 +49,7 @@ import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.newreleases.AlertArtists
 import com.metrolist.music.newreleases.AlertState
 import com.metrolist.music.newreleases.FoundRelease
+import com.metrolist.music.newreleases.LeftOut
 import com.metrolist.music.newreleases.NewReleaseState
 import com.metrolist.music.newreleases.ReleaseList
 import com.metrolist.music.newreleases.artistNames
@@ -198,6 +199,14 @@ private fun CheckStatus(
 @Composable
 fun FoundRelease.status(): String? =
     when {
+        leftOut != null ->
+            stringResource(
+                when (leftOut) {
+                    LeftOut.REISSUE -> R.string.new_releases_left_out_reissue
+                    LeftOut.LIVE -> R.string.new_releases_left_out_live
+                    LeftOut.REUPLOAD -> R.string.new_releases_left_out_reupload
+                },
+            )
         openedAt > 0 -> stringResource(R.string.new_releases_opened)
         dismissedAt > 0 -> stringResource(R.string.new_releases_dismissed)
         notifiedAt > 0 && notifiedBy != null -> stringResource(R.string.new_releases_alerted_on, notifiedBy)

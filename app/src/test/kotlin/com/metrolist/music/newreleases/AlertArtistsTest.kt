@@ -220,6 +220,27 @@ class AlertArtistsTest {
     }
 
     @Test
+    fun `a track list read for an album completes it, also for an artist not in the library`() {
+        val songs = List(2) { PlaylistArtistSong("UCa", "s$it", "Song $it") }
+        // Known by one song only, as the library has it.
+        val library =
+            AlertLibrary(
+                listOf(row("UCa")), PLAYLIST, songs,
+                listOf(album("1", "UCa", songCount = 2)), listOf(AlbumTrack("1", "s0", "Song 0")), listOf("1", "2"),
+            )
+        assertEquals(listOf("1", "2"), library.unread)
+        fun list(vararg titles: String) =
+            AlbumList("Night Bus", listOf(ReleaseArtist("UCn", "Newcomer")), titles.map { ListedTrack(it.replace("Song ", "s"), it) }, 1)
+        fun whole(vararg lists: Pair<String, AlbumList>) =
+            AlertArtists.of(library.with(AlbumLists(mapOf(*lists))), ReleaseList()).artists.associate { it.id to it.albums.whole }
+        assertEquals(1, whole("1" to list("Song 0", "Song 1"))["UCn"])
+        assertEquals("one he does not have", 0, whole("1" to list("Song 0", "Song 1", "Song 2"))["UCn"] ?: 0)
+        assertEquals("could not be read", mapOf("UCa" to 0), whole("1" to list()))
+        assertTrue("known completely", library.copy(albumTracks = List(2) { AlbumTrack("1", "s$it", "Song $it") }, albumsInPlaylist = listOf("1")).unread.isEmpty())
+        assertTrue("saved anyway", library.copy(albumArtists = listOf(album("1", "UCa", liked = true)), albumsInPlaylist = listOf("1")).unread.isEmpty())
+    }
+
+    @Test
     fun `a compilation puts nobody on the list, and a guest on a track is not the album's artist`() {
         val rows = listOf(row("UCva"), row("UCa"), row("UCb"))
         val compilation = listOf(album("1", "UCva", liked = true, songCount = 2, artistName = "Various Artists"))

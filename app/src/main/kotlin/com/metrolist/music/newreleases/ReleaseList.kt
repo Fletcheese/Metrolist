@@ -75,7 +75,12 @@ data class ListDevice(
 )
 
 @Serializable
-data class ListSettings(val minSongs: Int = ArtistAlert.MIN_SONGS, val alertDevice: String? = null)
+data class ListSettings(
+    val minSongs: Int = ArtistAlert.MIN_SONGS,
+    val alertDevice: String? = null,
+    /** Null from a server of before there was this setting. */
+    val singles: Boolean? = null,
+)
 
 /** The day's check, across all devices. */
 @Serializable
@@ -105,6 +110,9 @@ data class ListChange(
         const val CHOICE = "choice"
         const val MIN_SONGS = "minSongs"
         const val ALERT_DEVICE = "alertDevice"
+        const val SINGLES = "singles"
+        const val ON = "on"
+        const val OFF = "off"
     }
 }
 
@@ -158,6 +166,16 @@ data class ReleaseList(
     val minSongs: Int by lazy { latest(ListChange.MIN_SONGS)?.toIntOrNull() ?: settings.minSongs }
 
     val alertDevice: String? by lazy { latest(ListChange.ALERT_DEVICE) ?: settings.alertDevice }
+
+    /** Whether singles alert. If not, they are still recorded. */
+    val singles: Boolean by lazy { latest(ListChange.SINGLES)?.let { it != ListChange.OFF } ?: settings.singles ?: true }
+
+    /** What the server can take now. One that does not know a kind of change refuses the whole request. */
+    val sendable: List<ListChange> by lazy {
+        outbox.filter {
+            (it.artistId == null || ReleaseListSync.ID.matches(it.artistId)) && (it.kind != ListChange.SINGLES || settings.singles != null)
+        }
+    }
 
     /** The choices he made, by artist. One set back to automatic is in here too; one never made is not. */
     val choices: Map<String, Choice> by lazy {

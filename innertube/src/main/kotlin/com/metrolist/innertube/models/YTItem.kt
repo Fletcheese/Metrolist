@@ -57,6 +57,8 @@ data class AlbumItem(
     val year: Int? = null,
     override val thumbnail: String,
     override val explicit: Boolean = false,
+    /** What the page calls it: "Single", "EP", "Album", "Upcoming Album". Null if it does not say. */
+    val releaseType: String? = null,
 ) : YTItem() {
     override val shareLink: String
         get() = "https://music.youtube.com/playlist?list=$playlistId"

@@ -58,6 +58,7 @@ import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.newreleases.AlbumArtistRow
 import com.metrolist.music.newreleases.AlbumTrack
 import com.metrolist.music.newreleases.AlertArtistRow
+import com.metrolist.music.newreleases.LibrarySong
 import com.metrolist.music.newreleases.PlaylistArtistSong
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.ArtistNameAliases
@@ -175,6 +176,20 @@ interface DatabaseDao {
             "WHERE psm.playlistId = :playlistId)",
     )
     fun albumTracksInPlaylist(playlistId: String): Flow<List<AlbumTrack>>
+
+    /** The albums at least [least] songs of a playlist are from, those with most first. */
+    @Query(
+        "SELECT song.albumId FROM playlist_song_map psm JOIN song ON song.id = psm.songId " +
+            "WHERE psm.playlistId = :playlistId AND song.albumId IS NOT NULL AND song.isLocal = 0 AND song.isUploaded = 0 AND song.isEpisode = 0 " +
+            "GROUP BY song.albumId HAVING COUNT(DISTINCT song.id) >= :least ORDER BY COUNT(DISTINCT song.id) DESC, song.albumId",
+    )
+    fun albumsInPlaylist(playlistId: String, least: Int): Flow<List<String>>
+
+    @Query(
+        "SELECT song.title AS title, song.albumId AS albumId, COALESCE(song.year, album.year) AS year FROM song_artist_map sam " +
+            "JOIN song ON song.id = sam.songId LEFT JOIN album ON album.id = song.albumId WHERE sam.artistId = :artistId",
+    )
+    suspend fun librarySongsBy(artistId: String): List<LibrarySong>
 
     /** The artists of each song in a playlist, podcast episodes left out. */
     @Query(

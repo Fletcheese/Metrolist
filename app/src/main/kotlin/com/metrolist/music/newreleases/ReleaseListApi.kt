@@ -49,6 +49,9 @@ data class SharedFind(
     val seenAt: Long = 0,
     val openedAt: Long = 0,
     val dismissedAt: Long = 0,
+    /** These two are null from a server that does not keep them. */
+    val single: Boolean? = null,
+    val leftOut: String? = null,
 )
 
 @Serializable

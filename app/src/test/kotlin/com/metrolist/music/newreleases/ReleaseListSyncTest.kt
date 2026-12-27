@@ -16,6 +16,7 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -208,6 +209,49 @@ class ReleaseListSyncTest {
         canNotify = false
         runBlocking { sync.claimAlerts() }
         assertEquals(3, claims.size)
+    }
+
+    @Test
+    fun `the singles setting waits for a server that takes it, and holds up nothing`() {
+        fun change(kind: String, value: String) = list.update { it.changed(ListChange("$kind-$value", kind, value, now)) }
+        run()
+        assertTrue("on by default", list.load().singles)
+        change(ListChange.SINGLES, ListChange.OFF)
+        change(ListChange.MIN_SONGS, "2")
+        assertFalse("here at once", list.load().singles)
+        syncs.clear()
+        assertEquals(Mode.SHARED, run())
+        assertEquals(listOf("minSongs-2"), syncs.flatMap { it.changes }.map { it.id })
+        // The server is brought up to date. It also gets what it could not keep before.
+        known.update { it.copy(releases = listOf(find("x").copy(unsent = false, leftOut = LeftOut.LIVE, seenAt = 1), find("y").copy(unsent = false))) }
+        answer = { asked ->
+            SyncReply(now, 9, full = false, settings = ListSettings(singles = asked.changes.none { it.kind == ListChange.SINGLES }))
+        }
+        syncs.clear()
+        run()
+        assertEquals(listOf("singles-off"), syncs.flatMap { it.changes }.map { it.id })
+        assertEquals(listOf("x" to "live"), syncs.flatMap { it.finds }.map { it.id to it.leftOut })
+        // And if the earlier version is put back, the next change waits again.
+        change(ListChange.SINGLES, ListChange.ON)
+        status = HttpStatusCode.BadRequest
+        assertEquals(Mode.UNREACHABLE, run())
+        status = HttpStatusCode.OK
+        answer = { SyncReply(now, 10, full = false) }
+        syncs.clear()
+        assertEquals(Mode.SHARED, run())
+        assertTrue(syncs.flatMap { it.changes }.isEmpty())
+        assertEquals(1, list.load().outbox.size)
+    }
+
+    @Test
+    fun `a single is not alerted while he wants none, nor afterwards`() {
+        run()
+        list.update { it.copy(settings = ListSettings(alertDevice = it.deviceId, singles = false)) }
+        known.update { it.copy(releases = listOf(find("s").copy(single = true), find("x").copy(single = false))) }
+        // From a server that does not say which is which.
+        alerting = listOf(find("s"), find("x")).map { it.shared().copy(notifiedAt = now, notifiedBy = "Phone", single = null) }
+        assertEquals(listOf("x"), runBlocking { sync.claimAlerts() }.map { it.id })
+        assertTrue(known.load().releases.all { it.notified })
     }
 
     @Test

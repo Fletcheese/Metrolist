@@ -7,6 +7,9 @@ package com.metrolist.music.newreleases
 
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
+import com.metrolist.innertube.models.BrowseEndpoint
+import com.metrolist.innertube.pages.ArtistItemsContinuationPage
+import com.metrolist.innertube.pages.ArtistItemsPage
 import com.metrolist.innertube.pages.ArtistPage
 import com.metrolist.innertube.pages.ArtistSection
 import com.metrolist.innertubex.InnerTubeHttpException
@@ -46,14 +49,24 @@ class NewReleaseCheckerTest {
     private val asked = mutableListOf<String>()
     private val creditsAsked = mutableListOf<String>()
     private val notifications = mutableListOf<List<String>>()
+    private val fullLists = mutableMapOf<String, List<AlbumItem>>()
+    private val listErrors = mutableMapOf<String, Throwable>()
+    private val listsAsked = mutableListOf<String>()
+    private val tracks = mutableMapOf<String, List<String>>()
+    private val tracksAsked = mutableListOf<String>()
+    private val library = mutableMapOf<String, List<LibrarySong>>()
+    private var singles = true
     private var pauses = 0
     private var canNotify = true
+
+    private fun item(id: String, title: String = "Title $id", year: Int? = 2026, type: String? = null) =
+        AlbumItem(id, "PL$id", title = title, artists = null, year = year, thumbnail = "", releaseType = type)
 
     private fun page(id: String) =
         ArtistPage(
             ArtistItem(id, id, null, shuffleEndpoint = null, radioEndpoint = null),
             listOf(
-                ArtistSection("Albums", albums[id].orEmpty().map { (album, title) -> AlbumItem(album, "PL$album", title = title, artists = null, year = 2026, thumbnail = "") }, null),
+                ArtistSection("Albums", albums[id].orEmpty().map { (album, title) -> item(album, title) }, BrowseEndpoint("list-$id").takeIf { id in fullLists }),
             ),
             null,
             null,
@@ -75,6 +88,24 @@ class NewReleaseCheckerTest {
                 creditsAsked += it
                 credits[it]
             },
+            fetchList = { endpoint ->
+                listsAsked += endpoint.browseId
+                val id = endpoint.browseId.removePrefix("list-")
+                listErrors[id]?.let { Result.failure(it) }
+                    ?: Result.success(ArtistItemsPage("Albums", fullLists.getValue(id).take(100), "$id/100".takeIf { fullLists.getValue(id).size > 100 }))
+            },
+            fetchNext = { continuation ->
+                listsAsked += continuation
+                val (id, from) = continuation.split("/")
+                val rest = fullLists.getValue(id).drop(from.toInt())
+                Result.success(ArtistItemsContinuationPage(rest.take(100), "$id/${from.toInt() + 100}".takeIf { rest.size > 100 }))
+            },
+            tracksOf = {
+                tracksAsked += it
+                tracks[it]
+            },
+            librarySongs = { library[it].orEmpty() },
+            singles = { singles },
             pause = {
                 pauses++
                 now += 4_000
@@ -110,7 +141,7 @@ class NewReleaseCheckerTest {
         val outcome = run()
         assertEquals(NewReleaseChecker.Outcome(NewReleaseChecker.End.ROUND_DONE, 3, 0, 2), outcome)
         assertEquals(listOf(listOf("x", "y")), notifications.map { it.sorted() })
-        assertEquals("a pause between requests", 2, pauses)
+        assertEquals("a pause between requests: three artists, the tracks of two albums", 4, pauses)
         assertEquals("not again the same day", NewReleaseChecker.End.NOT_DUE, run().end)
         assertEquals(3, asked.size)
         now += day
@@ -265,6 +296,140 @@ class NewReleaseCheckerTest {
         assertTrue(notifications.isEmpty())
         assertTrue(state().releases.single().let { it.unsent && !it.notified })
         assertFalse(state().roundOpen)
+    }
+
+    /** Ten on the page of UC1, and [count] in the full list behind it. */
+    private fun withFullList(count: Int) {
+        albums["UC1"] = (1..10).map { "a$it" to "Title a$it" }
+        fullLists["UC1"] = (1..count).map { item("a$it") }
+        run()
+        assertTrue("old ones do not alert", notifications.isEmpty() && state().releases.isEmpty())
+        listsAsked.clear()
+        now += day
+    }
+
+    @Test
+    fun `a release the page does not show is found in the full list, read every third day`() {
+        withFullList(150)
+        fullLists["UC1"] = listOf(item("x")) + fullLists["UC1"]!!
+        run()
+        assertTrue("not today", listsAsked.isEmpty() && notifications.isEmpty())
+        now += 2 * day
+        run()
+        assertEquals("both parts, as the first is all of this year", listOf("list-UC1", "UC1/100"), listsAsked)
+        assertEquals(listOf(listOf("x")), notifications)
+    }
+
+    @Test
+    fun `a full list is read no further than last year`() {
+        withFullList(10)
+        fullLists["UC1"] = List(100) { item("b$it", year = 2026 - it / 10) } + List(100) { item("c$it", year = 2010) }
+        now += 2 * day
+        run()
+        assertEquals(listOf("list-UC1"), listsAsked)
+    }
+
+    @Test
+    fun `something at the end of the page is looked up at once`() {
+        withFullList(30)
+        albums["UC1"] = albums["UC1"]!!.drop(1) + ("x" to "Remix")
+        fullLists["UC1"] = listOf(item("x", "Remix")) + fullLists["UC1"]!!
+        run()
+        assertEquals(listOf("list-UC1"), listsAsked)
+        assertEquals(listOf(listOf("x")), notifications)
+    }
+
+    @Test
+    fun `a full list that is gone costs nothing but itself, and a refusal stops the run`() {
+        withFullList(30)
+        now += 2 * day
+        release("UC1", "x")
+        listErrors["UC1"] = InnerTubeHttpException("browse", HttpStatusCode.NotFound)
+        assertEquals(NewReleaseChecker.End.ROUND_DONE, run().end)
+        assertEquals(listOf(listOf("x")), notifications)
+        now += day
+        release("UC1", "y")
+        listErrors["UC1"] = InnerTubeHttpException("browse", HttpStatusCode.TooManyRequests)
+        val outcome = run()
+        assertEquals(NewReleaseChecker.End.STOPPED to "HTTP 429", outcome.end to outcome.why)
+        assertEquals("nothing of this artist is recorded, so it is found next time", 1, state().releases.size)
+        listErrors.clear()
+        run()
+        assertEquals(listOf(listOf("x"), listOf("y")), notifications)
+    }
+
+    @Test
+    fun `old music is recorded with the reason and not alerted, by title, by an old album or by its tracks`() {
+        albums["UC1"] = listOf("a" to "Glass Rivers")
+        fullLists["UC1"] = listOf(item("a", "Glass Rivers"), item("old", "Slow Tram", year = 1998))
+        library["UC1"] = listOf(LibrarySong("Paper Kites", "old", null), LibrarySong("Low Tide", "old", null))
+        run()
+        now += day
+        release("UC1", "live", "Night Bus (Live in Oslo)")
+        release("UC1", "deluxe", "Slow Tram (Deluxe)")
+        release("UC1", "hits", "Collected")
+        release("UC1", "new", "Copper Sky")
+        tracks["hits"] = listOf("Paper Kites", "Low Tide")
+        tracks["new"] = listOf("Paper Kites", "Copper Sky")
+        run()
+        assertEquals(listOf(listOf("new")), notifications)
+        assertEquals("only those the title does not settle", setOf("hits", "new"), tracksAsked.toSet())
+        assertEquals(
+            mapOf("live" to LeftOut.LIVE, "deluxe" to LeftOut.REISSUE, "hits" to LeftOut.REUPLOAD, "new" to null),
+            state().releases.associate { it.id to it.leftOut },
+        )
+        now += day
+        run()
+        assertEquals(1, notifications.size)
+    }
+
+    @Test
+    fun `turned off, a single found before does not alert, nor when turned on again`() {
+        baseline()
+        fun single(artist: String, id: String) {
+            fullLists[artist] = listOf(item(id, type = "Single"))
+        }
+        single("UC1", "s0")
+        run()
+        now += 3 * day
+        singles = false
+        single("UC1", "s1")
+        release("UC2", "x")
+        run()
+        assertEquals(listOf(listOf("x")), notifications)
+        assertTrue("s1" in state().releases.map { it.id })
+        singles = true
+        now += day
+        run()
+        assertEquals(1, notifications.size)
+    }
+
+    @Test
+    fun `track lists are read ten a round, each once, and not when refused`() = runBlocking {
+        val file = File(folder.root, "album_tracks.json")
+        val read = mutableListOf<String>()
+        var refuse = false
+        val reader =
+            AlbumListReader(AlbumListStore(file), { id ->
+                read += id
+                when {
+                    refuse -> Result.failure(IOException())
+                    id == "a3" -> Result.failure(InnerTubeHttpException("browse", HttpStatusCode.NotFound))
+                    else -> Result.success(AlbumList(id, emptyList(), listOf(ListedTrack("t", "T")), 0))
+                }
+            }, { pauses++ }, { now })
+        val wanted = (1..13).map { "a$it" }
+        assertEquals(10, reader.run(wanted, now))
+        assertEquals("the round's ten are done", 0, reader.run(wanted, now))
+        now += day
+        refuse = true
+        assertEquals(0, reader.run(wanted, now))
+        assertEquals("one try", 11, read.size)
+        refuse = false
+        assertEquals(3, reader.run(wanted, now))
+        now += day
+        assertEquals("the one that is gone is not asked for again", 0, reader.run(wanted, now))
+        assertEquals(14, pauses)
     }
 
     @Test

@@ -137,6 +137,9 @@ fun ArtistAlertsList(
                 item(key = "songs_needed") {
                     SongsNeededRow(shared.minSongs, artists?.playlist, newReleases::setMinSongs)
                 }
+                item(key = "singles") {
+                    IncludeSinglesRow(shared.singles, newReleases::setSingles)
+                }
             }
             if (artists?.playlist == null) {
                 item(key = "no_playlist") { Note(stringResource(R.string.release_alerts_no_playlist)) }
@@ -267,9 +270,10 @@ private fun ArtistAlertRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary,
             )
-            if (finds.isNotEmpty()) {
+            val new = finds.filter { it.leftOut == null }
+            if (new.isNotEmpty()) {
                 Text(
-                    text = pluralStringResource(R.plurals.release_alert_finds, finds.size, finds.size, finds.first().title),
+                    text = pluralStringResource(R.plurals.release_alert_finds, new.size, new.size, new.first().title),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

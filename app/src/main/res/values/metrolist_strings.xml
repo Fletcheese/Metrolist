@@ -1200,6 +1200,11 @@
     <string name="release_songs_needed_desc">Different songs in %1$s, for artists you don\'t follow</string>
     <string name="release_songs_fewer">Fewer</string>
     <string name="release_songs_more">More</string>
+    <string name="release_singles">Include singles</string>
+    <string name="release_singles_desc">Off: alerts for albums and EPs only. Singles are still listed</string>
+    <string name="new_releases_left_out_reissue">left out: reissue</string>
+    <string name="new_releases_left_out_live">left out: live recording</string>
+    <string name="new_releases_left_out_reupload">left out: an old song put up again</string>
     <string name="release_this_device">this device</string>
     <string name="release_alert_on">Alert on</string>
     <string name="release_alert_on_this">%1$s (this device)</string>

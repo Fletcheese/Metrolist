@@ -77,6 +77,13 @@ class ReleaseListServerTest {
         phone.synced()
         assertEquals(Choice.ALWAYS, tablet.list.load().choices["UCm"])
         assertEquals(2, phone.list.load().minSongs)
+        // An earlier version of the Worker has no such setting: then the change waits, and all else works.
+        val takesSingles = phone.list.load().settings.singles != null
+        tablet.change(ListChange.SINGLES, ListChange.OFF)
+        tablet.synced()
+        phone.synced()
+        assertEquals(!takesSingles, phone.list.load().singles)
+        assertEquals(if (takesSingles) 0 else 1, tablet.list.load().outbox.size)
         assertEquals(phone.list.load().history, tablet.list.load().history)
 
         val claim = tablet.sync.claimCheck(force = false)!!
@@ -84,8 +91,16 @@ class ReleaseListServerTest {
         assertEquals("busy", phone.sync.claimCheck(force = false)!!.reason)
         tablet.known.update { state ->
             val old = listOf(listOf(ListedRelease("r1", "Night Bus", "Albums", 2026, null)))
-            val new = listOf(listOf(ListedRelease("r2", "Slow Tram", "Albums", null, null)) + old.single())
-            state.inRound(claim.round).checked(artist, old, claim.serverTime - 1).checked(artist, new, claim.serverTime)
+            val thisYear = yearOf(claim.serverTime)
+            val new =
+                listOf(
+                    listOf(
+                        ListedRelease("r2", "Slow Tram", "Albums", thisYear, null),
+                        ListedRelease("r3", "Night Bus (Live)", "Albums", thisYear, null),
+                    ) + old.single(),
+                )
+            state.inRound(claim.round).checked(artist, old, claim.serverTime - 1)
+                .checked(artist, new, claim.serverTime, full = mapOf("Albums" to new.single()), leftOut = mapOf("r3" to LeftOut.LIVE))
         }
         tablet.synced()
         assertTrue(tablet.sync.finishCheck(claim.round))
@@ -101,8 +116,11 @@ class ReleaseListServerTest {
         phone.known.update { it.opened(setOf("r2"), phone.sync.now()) }
         phone.synced()
         tablet.synced()
-        assertEquals(phone.known.load().releases, tablet.known.load().releases)
-        assertTrue(tablet.known.load().releases.single().openedAt > 0)
+        fun Device.finds() = known.load().releases.map { if (takesSingles) it else it.copy(single = null, leftOut = null) }.toSet()
+        assertEquals(phone.finds(), tablet.finds())
+        assertEquals(LeftOut.LIVE.takeIf { takesSingles }, phone.known.load().releases.first { it.id == "r3" }.leftOut)
+        assertEquals("the device that found it always knows", LeftOut.LIVE, tablet.known.load().releases.first { it.id == "r3" }.leftOut)
+        assertTrue(tablet.known.load().releases.first { it.id == "r2" }.openedAt > 0)
         assertFalse(tablet.known.load().roundOpen)
     }
 }

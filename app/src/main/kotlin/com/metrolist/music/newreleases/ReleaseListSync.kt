@@ -51,7 +51,7 @@ class ReleaseListSync(
                 // A few rounds at most: a long list goes up a hundred at a time.
                 repeat(MAX_CALLS) {
                     val before = list.load()
-                    val changes = before.outbox.filter { it.artistId == null || ID.matches(it.artistId) }.take(BATCH)
+                    val changes = before.sendable.take(BATCH)
                     val records = known.load().artists.filter { it.value.unsent && ID.matches(it.key) }.entries.take(BATCH)
                     val finds = known.load().releases.filter { it.unsent }.take(BATCH)
                     val sentAt = clock()
@@ -74,11 +74,12 @@ class ReleaseListSync(
                             state.sent(records.associate { it.key to it.value }, finds)
                                 .let { if (startedAfresh) it.allUnsent() else it }
                                 .merged(reply)
+                                .let { if (before.settings.singles == null && reply.settings.singles != null) it.notesUnsent() else it }
                         } && list.update { it.synced(reply, changes, report?.hashCode(), clock(), newId) }
                     if (!saved) throw IOException("Could not save")
                     report = if (startedAfresh) library().takeIf { it.artists.isNotEmpty() } else null
                     val more =
-                        startedAfresh || list.load().outbox.any { it.artistId == null || ID.matches(it.artistId) } ||
+                        startedAfresh || list.load().sendable.isNotEmpty() ||
                             known.load().let { state -> state.releases.any { it.unsent } || state.artists.any { it.value.unsent && ID.matches(it.key) } }
                     if (!more) return@reach
                 }
@@ -105,7 +106,10 @@ class ReleaseListSync(
         val reply = ask { it.alerts(AlertsRequest(thisDevice(), claim)) } ?: return emptyList()
         val finds = reply.finds.map { it.found() }
         val saved = known.update { it.withFinds(finds) } && list.update { it.copy(alertClaim = null) }
-        return if (saved) finds.filter { it.seenAt == 0L && it.openedAt == 0L } else emptyList()
+        val singles = list.load().singles
+        // From the store: a server of before may not say what is a single.
+        val told = finds.mapNotNull { find -> known.load().releases.firstOrNull { it.id == find.id } }
+        return if (saved) told.filter { it.seenAt == 0L && it.openedAt == 0L && it.leftOut == null && (singles || it.single != true) } else emptyList()
     }
 
     private suspend fun <A : Any> ask(call: suspend (ReleaseListApi) -> A): A? {
@@ -127,6 +131,8 @@ class ReleaseListSync(
             } catch (_: NoReleaseListException) {
                 null
             } catch (e: QueueSyncException) {
+                // Perhaps an earlier version was put back, which takes no singles setting: hold that until it says it does.
+                if (e.message == "HTTP 400") list.update { it.copy(settings = it.settings.copy(singles = null)) }
                 e.message
             } catch (e: IOException) {
                 e.javaClass.simpleName
