@@ -31,6 +31,7 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.QueueBoard
+import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,7 @@ class CarRequestsTest {
 
     // What reached the player's side.
     private val resumed = mutableListOf<String>()
+    private val songsLoadedToResume = mutableListOf<Int>()
     private val started = mutableListOf<String>()
     private val singles = mutableListOf<String?>()
     private var playedLoaded = 0
@@ -84,7 +86,8 @@ class CarRequestsTest {
         }
         callback = MediaLibrarySessionCallback(NamedResources(context), MusicDatabase(database), downloads, board, links)
         // The real lookup of the playlist's queue; only the player itself is left out.
-        callback.resumeLinked = { link, _, shuffle, _ ->
+        callback.resumeLinked = { link, queue, shuffle, _ ->
+            songsLoadedToResume += (queue as ListQueue).items.size
             links.find(link)?.also { resumed += "${it.id} shuffle=$shuffle" } != null
         }
         callback.prepareQueue = { queue, title, _, shuffle, _ -> started += "$title ${queue.queueSourceKey} shuffle=$shuffle" }
@@ -135,6 +138,8 @@ class CarRequestsTest {
         for (request in requests) assertNull(songsSet(request))
         assertEquals(List(requests.size) { "$id shuffle=false" }, resumed)
         assertTrue(started.isEmpty())
+        // The playlist itself was not loaded for it (row 277).
+        assertEquals(List(requests.size) { 0 }, songsLoadedToResume)
     }
 
     @Test

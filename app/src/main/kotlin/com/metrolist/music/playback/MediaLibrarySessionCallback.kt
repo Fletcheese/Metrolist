@@ -660,10 +660,12 @@ constructor(
             withContext(Dispatchers.Main) { playLoaded() }
             throw HandledByService()
         }
-        val items = database.playlistSongs(playlist.id).first().map { it.song.toMediaItem() }
         val link = PlaylistLink.of(playlist)
+        // The playlist's songs are only loaded if it has no queue to go on in. A library playlist's
+        // queue is found without them.
+        carryOnPlaylist(link, ListQueue(title = link.title, items = emptyList(), sourceKey = link.key), shuffle)
+        val items = database.playlistSongs(playlist.id).first().map { it.song.toMediaItem() }
         val queue = ListQueue(title = link.title, items = items, sourceKey = link.key)
-        carryOnPlaylist(link, queue, shuffle)
         return sessionQueue(queue, items, items.indices.randomOrNull() ?: 0, C.TIME_UNSET, shuffle = true)
     }
 

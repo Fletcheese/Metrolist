@@ -1175,7 +1175,7 @@ class QueueBoard @Inject constructor(
     }
 
     suspend fun loadSongs(id: String): List<MediaMetadata> = withContext(Dispatchers.IO) {
-        queueDao.getSongMapsOnce(id).mapNotNull { map -> databaseDao.song(map.songId).first()?.toMediaMetadata() }
+        databaseDao.songsInOrder(queueDao.getSongMapsOnce(id).map { it.songId })
     }
 
     /** Hides (never deletes) any queue untouched for a week. Call this periodically, not on every action. */
@@ -1247,7 +1247,7 @@ class QueueBoard @Inject constructor(
         mutex.withLock {
             val queue = queueDao.getQueueOnce(id) ?: return@withLock null
             val maps = queueDao.getSongMapsOnce(id)
-            val songs = maps.mapNotNull { map -> databaseDao.song(map.songId).first()?.toMediaMetadata()?.toSyncSong() }
+            val songs = databaseDao.songsInOrder(maps.map { it.songId }).map { it.toSyncSong() }
             if (songs.size != maps.size) return@withLock null
             val drops = playedDropsFile(id).read()
             val hash = currentHash(id)

@@ -10,7 +10,6 @@ import com.metrolist.music.db.entities.AlbumWithSongs
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.QueueEntity
 import com.metrolist.music.models.MediaMetadata
-import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.utils.AlbumQueueSongs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -164,6 +163,6 @@ class PlaylistQueues @Inject constructor(
     }
 
     suspend fun load(songIds: List<String>): List<MediaMetadata> = withContext(Dispatchers.IO) {
-        songIds.mapNotNull { database.song(it).first()?.toMediaMetadata() }
+        database.songsInOrder(songIds)
     }
 }
