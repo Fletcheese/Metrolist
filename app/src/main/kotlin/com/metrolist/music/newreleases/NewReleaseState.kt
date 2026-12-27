@@ -42,6 +42,8 @@ data class ArtistRecord(
     val triedAt: Long = 0,
     val failures: Int = 0,
     val known: Set<String> = emptySet(),
+    /** Not on the server yet. */
+    val unsent: Boolean = false,
 )
 
 @Serializable
@@ -58,6 +60,16 @@ data class FoundRelease(
     val foundAt: Long,
     /** Set before the notification is shown, or once he has opened the list. Never cleared. */
     val notified: Boolean = false,
+    val foundBy: String? = null,
+    /** When and on which device the notification was, 0 if there was none. */
+    val notifiedAt: Long = 0,
+    val notifiedBy: String? = null,
+    /** When he first had it in front of him in the list, opened it, or swiped its notification away. */
+    val seenAt: Long = 0,
+    val openedAt: Long = 0,
+    val dismissedAt: Long = 0,
+    /** Not on the server yet, or changed since. */
+    val unsent: Boolean = false,
 ) {
     val key get() = ListedRelease(id, title, kind, year, thumbnail).key
 }
@@ -132,17 +144,18 @@ data class NewReleaseState(
             val existing = found[sameAs[release.id] ?: release.id]
             if (existing != null) {
                 if (existing.artists.none { it.id == artist.id }) {
-                    found[existing.id] = existing.copy(artists = existing.artists + artist)
+                    found[existing.id] = existing.copy(artists = existing.artists + artist, unsent = true)
                 }
             } else if (artists.none { (_, record) -> release.id in record.known }) {
                 found[release.id] =
-                    FoundRelease(release.id, release.title, release.kind, release.year, release.thumbnail, listOf(artist), now)
+                    FoundRelease(release.id, release.title, release.kind, release.year, release.thumbnail, listOf(artist), now, unsent = true)
             }
         }
-        val known = artists[artist.id]?.known.orEmpty() + listed.flatten().flatMap { listOf(it.id, it.key) }
+        // What is on the page now goes first: the server keeps a limited number.
+        val known = listed.flatten().flatMapTo(LinkedHashSet()) { listOf(it.id, it.key) } + artists[artist.id]?.known.orEmpty()
         return copy(
-            artists = artists + (artist.id to ArtistRecord(checkedAt = now, triedAt = now, known = known)),
-            releases = found.values.sortedByDescending { it.foundAt }.take(MAX_RELEASES),
+            artists = artists + (artist.id to ArtistRecord(checkedAt = now, triedAt = now, known = known, unsent = true)),
+            releases = newest(found.values),
             stops = 0,
             retryAt = 0,
         )
@@ -151,7 +164,7 @@ data class NewReleaseState(
     /** A check that did not work. What was known stays as it was, so the next one still sees what is new. */
     fun failed(artistId: String, now: Long): NewReleaseState {
         val record = artists[artistId] ?: ArtistRecord()
-        return copy(artists = artists + (artistId to record.copy(triedAt = now, failures = record.failures + 1)))
+        return copy(artists = artists + (artistId to record.copy(triedAt = now, failures = record.failures + 1, unsent = true)))
     }
 
     /** YouTube or the network is the trouble, not one artist: wait 30 minutes, then twice as long each time, 12 hours at most. */
@@ -175,8 +188,97 @@ data class NewReleaseState(
             }
         }
 
-    fun notified(ids: Set<String>): NewReleaseState =
-        copy(releases = releases.map { if (it.id in ids) it.copy(notified = true) else it })
+    fun notified(ids: Set<String>, now: Long, by: String?): NewReleaseState =
+        changed(ids) { it.copy(notified = true, notifiedAt = now, notifiedBy = by) }
+
+    /** He has these in front of him in the list: no notification needed any more. */
+    fun seen(ids: Set<String>, now: Long): NewReleaseState =
+        changed(ids) { if (it.seenAt > 0) it else it.copy(notified = true, seenAt = now) }
+
+    fun opened(ids: Set<String>, now: Long): NewReleaseState =
+        changed(ids) { if (it.openedAt > 0) it else it.copy(notified = true, openedAt = now) }
+
+    fun dismissed(ids: Set<String>, now: Long): NewReleaseState =
+        changed(ids) { if (it.dismissedAt > 0) it else it.copy(notified = true, dismissedAt = now) }
+
+    private fun changed(ids: Set<String>, change: (FoundRelease) -> FoundRelease) =
+        copy(
+            releases =
+                releases.map { release ->
+                    if (release.id in ids) change(release).let { if (it == release) it else it.copy(unsent = true) } else release
+                },
+        )
+
+    /** Carries on with the round the server gave out, or starts it. */
+    fun inRound(startedAt: Long): NewReleaseState = copy(roundStartedAt = startedAt, roundOpen = true)
+
+    /** For a server that has nothing from this device. */
+    fun allUnsent(): NewReleaseState =
+        copy(
+            artists = artists.mapValues { it.value.copy(unsent = true) },
+            releases = releases.map { it.copy(unsent = true) },
+        )
+
+    /** The server has these now, unless they changed here while they were on their way. */
+    fun sent(records: Map<String, ArtistRecord>, finds: List<FoundRelease>): NewReleaseState {
+        val sentFinds = finds.associateBy { it.id }
+        return copy(
+            artists = artists.mapValues { (id, record) -> if (record == records[id]) record.copy(unsent = false) else record },
+            releases = releases.map { if (it == sentFinds[it.id]) it.copy(unsent = false) else it },
+        )
+    }
+
+    /** The server's state over this one. What it does not have yet stays and is sent next time. */
+    fun merged(reply: SyncReply): NewReleaseState {
+        val records = LinkedHashMap(artists)
+        reply.checks.forEach { theirs ->
+            val ours = records[theirs.artistId]
+            val record = ArtistRecord(theirs.checkedAt, theirs.triedAt, theirs.failures, theirs.known.toCollection(LinkedHashSet()))
+            // Never tried means started afresh, because he muted them.
+            records[theirs.artistId] = if (ours == null || !ours.unsent || theirs.triedAt == 0L) record else ours.and(record)
+        }
+        return copy(
+            artists = records,
+            releases = releases.filterNot { it.id in reply.aliases },
+            roundStartedAt = reply.check.round,
+            roundOpen = reply.check.open,
+        ).withFinds(reply.finds.map { it.found() })
+    }
+
+    fun withFinds(finds: List<FoundRelease>): NewReleaseState {
+        val all = releases.associateByTo(LinkedHashMap()) { it.id }
+        finds.forEach { theirs ->
+            val ours = all[theirs.id]
+            all[theirs.id] =
+                if (ours == null || !ours.unsent) {
+                    theirs
+                } else {
+                    theirs.copy(
+                        artists = (theirs.artists + ours.artists).distinctBy { it.id },
+                        notified = ours.notified || theirs.notified,
+                        notifiedAt = theirs.notifiedAt.orElse(ours.notifiedAt),
+                        notifiedBy = theirs.notifiedBy ?: ours.notifiedBy,
+                        seenAt = theirs.seenAt.orElse(ours.seenAt),
+                        openedAt = theirs.openedAt.orElse(ours.openedAt),
+                        dismissedAt = theirs.dismissedAt.orElse(ours.dismissedAt),
+                        unsent = true,
+                    )
+                }
+        }
+        return copy(releases = newest(all.values))
+    }
+
+    private fun ArtistRecord.and(theirs: ArtistRecord): ArtistRecord =
+        copy(
+            checkedAt = maxOf(checkedAt, theirs.checkedAt),
+            triedAt = maxOf(triedAt, theirs.triedAt),
+            failures = if (triedAt >= theirs.triedAt) failures else theirs.failures,
+            known = known + theirs.known,
+        )
+
+    private fun Long.orElse(other: Long) = if (this > 0) this else other
+
+    private fun newest(releases: Collection<FoundRelease>) = releases.sortedByDescending { it.foundAt }.take(MAX_RELEASES)
 
     /** How long to wait before the next run. */
     fun nextRunIn(now: Long): Long =
@@ -208,8 +310,33 @@ data class NewReleaseState(
         private const val LAST_RETRY_MS = 12 * HOUR_MS
         private const val NOTIFY_ANYWAY_MS = 6 * HOUR_MS
         private const val STALE_MS = 7 * DAY_MS
-        private const val MAX_RELEASES = 300
+        /** As many as the server keeps. */
+        private const val MAX_RELEASES = 1000
 
         private fun yearOf(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).year
     }
 }
+
+fun ArtistRecord.shared(artistId: String) = SharedRecord(artistId, checkedAt, triedAt, failures, known.toList())
+
+fun FoundRelease.shared() =
+    SharedFind(
+        id, title, kind, year, thumbnail, artists, foundAt,
+        // One an older version told him about has no time.
+        notifiedAt = if (notified && seenAt == 0L && openedAt == 0L && dismissedAt == 0L && notifiedAt == 0L) foundAt else notifiedAt,
+        seenAt = seenAt,
+        openedAt = openedAt,
+        dismissedAt = dismissedAt,
+    )
+
+fun SharedFind.found() =
+    FoundRelease(
+        id, title, kind, year, thumbnail, artists, foundAt,
+        notified = maxOf(notifiedAt, seenAt, openedAt, dismissedAt) > 0,
+        foundBy = foundBy,
+        notifiedAt = notifiedAt,
+        notifiedBy = notifiedBy,
+        seenAt = seenAt,
+        openedAt = openedAt,
+        dismissedAt = dismissedAt,
+    )

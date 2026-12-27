@@ -48,7 +48,9 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.newreleases.AlertArtists
 import com.metrolist.music.newreleases.AlertState
+import com.metrolist.music.newreleases.FoundRelease
 import com.metrolist.music.newreleases.NewReleaseState
+import com.metrolist.music.newreleases.ReleaseList
 import com.metrolist.music.newreleases.artistNames
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.ListItem
@@ -66,10 +68,12 @@ fun ArtistReleasesScreen(navController: NavController) {
     val newReleases = rememberNewReleases()
     val state by newReleases.state.collectAsStateWithLifecycle()
     val artists by newReleases.artists.collectAsStateWithLifecycle()
+    val list by newReleases.list.collectAsStateWithLifecycle()
     var canNotify by remember { mutableStateOf(true) }
 
     LifecycleResumeEffect(Unit) {
         canNotify = newReleases.canNotify()
+        newReleases.syncSoon()
         onPauseOrDispose {}
     }
     // Also for what a check finds while the list is open.
@@ -79,7 +83,8 @@ fun ArtistReleasesScreen(navController: NavController) {
         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         modifier = Modifier.fillMaxSize(),
     ) {
-        if (!canNotify) {
+        // Where another device alerts, this one's notifications do not matter.
+        if (!canNotify && list?.let { it.isShared && it.alertDevice != null && it.alertDevice != it.deviceId } != true) {
             item(key = "notifications_off") {
                 Text(
                     text = stringResource(R.string.new_releases_notifications_off),
@@ -101,7 +106,7 @@ fun ArtistReleasesScreen(navController: NavController) {
         val loaded = state ?: return@LazyColumn
         item(key = "status") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                CheckStatus(loaded, artists)
+                CheckStatus(loaded, artists, list)
                 TextButton(
                     onClick = {
                         scope.launch {
@@ -127,7 +132,9 @@ fun ArtistReleasesScreen(navController: NavController) {
         items(items = loaded.releases, key = { it.id }) { release ->
             ListItem(
                 title = release.title,
-                subtitle = listOfNotNull(release.artistNames(), release.kind, release.year, ago(release.foundAt)).joinToString(" • "),
+                subtitle =
+                    listOfNotNull(release.artistNames(), release.kind, release.year, timeAgo(release.foundAt), release.status())
+                        .joinToString(" • "),
                 thumbnailContent = {
                     AsyncImage(
                         model = release.thumbnail?.resize(144, 144),
@@ -135,7 +142,11 @@ fun ArtistReleasesScreen(navController: NavController) {
                         modifier = Modifier.size(ListThumbnailSize).clip(RoundedCornerShape(4.dp)),
                     )
                 },
-                modifier = Modifier.clickable { navController.navigate("album/${release.id}") },
+                modifier =
+                    Modifier.clickable {
+                        newReleases.markOpened(release.id)
+                        navController.navigate("album/${release.id}")
+                    },
             )
         }
     }
@@ -157,6 +168,7 @@ fun ArtistReleasesScreen(navController: NavController) {
 private fun CheckStatus(
     state: NewReleaseState,
     artists: AlertArtists?,
+    list: ReleaseList?,
 ) {
     val onList = remember(artists) { artists?.artists?.filter { it.state == AlertState.ON }?.map { it.id } } ?: return
     val lastCheck = state.artists.values.maxOfOrNull { it.checkedAt } ?: 0L
@@ -166,12 +178,15 @@ private fun CheckStatus(
             if (state.roundOpen) {
                 val done = onList.count { (state.artists[it]?.triedAt ?: 0L) >= state.roundStartedAt }
                 add(stringResource(R.string.new_releases_checking, done, onList.size))
+                val holder = list?.check?.takeIf { list.isShared && it.open && it.holder != list.deviceId }?.holderName
+                if (holder != null) add(stringResource(R.string.new_releases_checking_on, holder))
             } else if (lastCheck == 0L) {
                 add(stringResource(R.string.new_releases_not_checked))
             } else {
-                add(stringResource(R.string.new_releases_checked, ago(lastCheck)))
+                add(stringResource(R.string.new_releases_checked, timeAgo(lastCheck)))
             }
-            if (state.retryAt > System.currentTimeMillis()) add(stringResource(R.string.new_releases_stopped, ago(state.retryAt)))
+            if (list?.problem != null) add(stringResource(R.string.release_list_unreachable, list.problem))
+            else if (state.retryAt > System.currentTimeMillis()) add(stringResource(R.string.new_releases_stopped, timeAgo(state.retryAt)))
             if (failed > 0) add(pluralStringResource(R.plurals.new_releases_failed, failed, failed))
         }
     lines.forEach {
@@ -179,6 +194,16 @@ private fun CheckStatus(
     }
 }
 
+/** What became of it, for the list. */
+@Composable
+fun FoundRelease.status(): String? =
+    when {
+        openedAt > 0 -> stringResource(R.string.new_releases_opened)
+        dismissedAt > 0 -> stringResource(R.string.new_releases_dismissed)
+        notifiedAt > 0 && notifiedBy != null -> stringResource(R.string.new_releases_alerted_on, notifiedBy)
+        else -> null
+    }
+
 /** "3 hours ago", or "in 30 minutes" for a time to come. */
-private fun ago(at: Long): String =
+fun timeAgo(at: Long): String =
     DateUtils.getRelativeTimeSpanString(at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()

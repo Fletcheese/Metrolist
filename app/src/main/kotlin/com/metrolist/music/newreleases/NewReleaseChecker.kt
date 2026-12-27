@@ -26,6 +26,9 @@ class NewReleaseChecker(
     private val clock: () -> Long,
     private val canNotify: () -> Boolean,
     private val notify: (List<FoundRelease>) -> Unit,
+    /** The server gave out the round and says who alerts, so neither is decided here. */
+    private val shared: Boolean = false,
+    private val deviceName: String? = null,
 ) {
     enum class End { ROUND_DONE, TIME_UP, STOPPED, NOT_DUE }
 
@@ -36,7 +39,7 @@ class NewReleaseChecker(
         val list = alerts()
         val muted = list.artists.filter { it.muted }.mapTo(HashSet()) { it.id }
         val onList = list.artists.filter { it.state == AlertState.ON }.map { ReleaseArtist(it.id, it.artist.name) }
-        store.update { it.without(muted).withRound(startedAt, force) }
+        store.update { state -> state.without(muted).let { if (shared) it else it.withRound(startedAt, force) } }
 
         var checked = 0
         var failed = 0
@@ -88,7 +91,7 @@ class NewReleaseChecker(
             // Also when Android stops the run half way: what is done is not asked for again.
             save { it.closedIfDone(onList) }
         }
-        notifyOnce(muted)
+        if (!shared) notifyOnce(muted)
         return Outcome(end, checked, failed, (store.load().releases.size - releasesBefore).coerceAtLeast(0), why)
     }
 
@@ -96,7 +99,7 @@ class NewReleaseChecker(
     private fun notifyOnce(muted: Set<String>) {
         val releases = store.load().toNotify(muted, clock())
         if (releases.isEmpty() || !canNotify()) return
-        if (store.update { it.notified(releases.mapTo(HashSet()) { release -> release.id }) }) notify(releases)
+        if (store.update { it.notified(releases.mapTo(HashSet()) { release -> release.id }, clock(), deviceName) }) notify(releases)
     }
 
     private fun save(change: (NewReleaseState) -> NewReleaseState = { it }) {

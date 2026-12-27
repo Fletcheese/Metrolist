@@ -35,8 +35,18 @@ class NewReleaseJob : JobService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var work: Job? = null
+    private var syncing: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        if (params.jobId == SYNC_JOB_ID) {
+            syncing =
+                scope.launch {
+                    val done = runCatching { newReleases.syncOnly() }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
+                    // If not, Android tries again, waiting longer each time.
+                    jobFinished(params, !done)
+                }
+            return true
+        }
         work =
             scope.launch {
                 var nextIn = NewReleaseState.BETWEEN_RUNS_MS
@@ -57,6 +67,10 @@ class NewReleaseJob : JobService() {
 
     /** Android wants the time back, or the network is gone: the rest of the round waits. */
     override fun onStopJob(params: JobParameters): Boolean {
+        if (params.jobId == SYNC_JOB_ID) {
+            syncing?.cancel()
+            return true
+        }
         work?.cancel()
         schedule(this, NewReleaseState.BETWEEN_RUNS_MS)
         return false
@@ -70,6 +84,7 @@ class NewReleaseJob : JobService() {
     companion object {
         private const val TAG = "NewReleases"
         private const val JOB_ID = 280
+        private const val SYNC_JOB_ID = 281
         private const val FORCE = "force"
 
         /** The first round waits a little, so as not to compete with the app's first start. */
@@ -82,6 +97,18 @@ class NewReleaseJob : JobService() {
         }
 
         fun runNow(context: Context, newRound: Boolean) = schedule(context, 0, force = newRound)
+
+        /** For a change made offline: sends it as soon as there is a network, without a check. */
+        fun syncWhenOnline(context: Context) {
+            val jobs = context.getSystemService(JobScheduler::class.java) ?: return
+            if (jobs.getPendingJob(SYNC_JOB_ID) != null) return
+            val job =
+                JobInfo.Builder(SYNC_JOB_ID, ComponentName(context, NewReleaseJob::class.java))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .build()
+            runCatching { jobs.schedule(job) }.onFailure { Timber.tag(TAG).w(it, "Could not set the list sync") }
+        }
 
         private fun schedule(context: Context, delayMs: Long, force: Boolean = false) {
             val job =

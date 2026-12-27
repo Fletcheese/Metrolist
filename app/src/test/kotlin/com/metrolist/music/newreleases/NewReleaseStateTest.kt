@@ -39,7 +39,7 @@ class NewReleaseStateTest {
         assertEquals(setOf("3", "4"), state.found())
         val ids = state.toNotify(emptySet(), start + day).map { it.id }.toSet()
         assertEquals(setOf("3", "4"), ids)
-        state = state.notified(ids).checked(a, next, start + 2 * day)
+        state = state.notified(ids, start + day, "Phone").checked(a, next, start + 2 * day)
         assertTrue(state.toNotify(emptySet(), start + 2 * day).isEmpty())
         assertEquals(2, state.releases.size)
     }
@@ -68,7 +68,7 @@ class NewReleaseStateTest {
         val shared = listOf(listOf(album("2"), album("1")))
         val state =
             NewReleaseState().checked(a, old, start).checked(b, old, start)
-                .checked(a, shared, start + day).notified(setOf("2")).checked(b, shared, start + day)
+                .checked(a, shared, start + day).notified(setOf("2"), start + day, "Phone").checked(b, shared, start + day)
         assertEquals(listOf(a, b), state.releases.single().artists)
         assertTrue(state.releases.single().notified)
     }

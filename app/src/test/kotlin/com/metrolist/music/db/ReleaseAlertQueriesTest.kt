@@ -8,11 +8,15 @@ package com.metrolist.music.db
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.metrolist.music.db.entities.AlbumArtistMap
+import com.metrolist.music.db.entities.AlbumEntity
 import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.PlaylistSongMap
+import com.metrolist.music.db.entities.SongAlbumMap
 import com.metrolist.music.db.entities.SongArtistMap
 import com.metrolist.music.db.entities.SongEntity
+import com.metrolist.music.newreleases.AlbumArtistRow
 import com.metrolist.music.newreleases.AlertArtistRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -73,5 +77,34 @@ class ReleaseAlertQueriesTest {
                 setOf("UCa" to "Song both", "UCb" to "Song both"),
                 database.dao.playlistArtistSongs("LP1").first().map { it.artistId to it.title }.toSet(),
             )
+        }
+
+    @Test
+    fun `albums come with their own artists and the heart, and tracks only where the playlist has one`() =
+        runBlocking(Dispatchers.IO) {
+            listOf("UCa", "UCguest").forEach { database.dao.insert(ArtistEntity(it, it)) }
+            fun album(id: String, songCount: Int, liked: Boolean = false, isLocal: Boolean = false) {
+                database.dao.insert(
+                    AlbumEntity(id, title = id, songCount = songCount, duration = 0, isLocal = isLocal, bookmarkedAt = if (liked) LocalDateTime.now() else null),
+                )
+                database.dao.insert(AlbumArtistMap(id, "UCa", 0))
+                repeat(songCount) {
+                    database.dao.insert(SongEntity(id = "$id-$it", title = "Song $it"))
+                    database.dao.insert(SongArtistMap("$id-$it", "UCguest", 0))
+                    database.dao.upsert(SongAlbumMap("$id-$it", id, it))
+                }
+            }
+            album("whole", 2)
+            album("single", 1)
+            album("placeholder", 0)
+            album("liked", 0, liked = true)
+            album("file", 2, liked = true, isLocal = true)
+            database.dao.insert(PlaylistEntity(id = "LP1", name = "LP1"))
+            database.dao.insert(PlaylistSongMap(playlistId = "LP1", songId = "whole-0", position = 0))
+            assertEquals(
+                listOf(AlbumArtistRow("liked", "liked", true, 0, "UCa", "UCa"), AlbumArtistRow("whole", "whole", false, 2, "UCa", "UCa")),
+                database.dao.alertAlbumArtists().first(),
+            )
+            assertEquals(setOf("whole-0", "whole-1"), database.dao.albumTracksInPlaylist("LP1").first().map { it.songId }.toSet())
         }
 }

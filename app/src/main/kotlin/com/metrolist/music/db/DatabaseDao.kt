@@ -55,6 +55,8 @@ import com.metrolist.music.extensions.reversed
 import com.metrolist.music.extensions.toSQLiteQuery
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.newreleases.AlbumArtistRow
+import com.metrolist.music.newreleases.AlbumTrack
 import com.metrolist.music.newreleases.AlertArtistRow
 import com.metrolist.music.newreleases.PlaylistArtistSong
 import com.metrolist.music.ui.utils.resize
@@ -152,6 +154,27 @@ interface DatabaseDao {
             "FROM artist ORDER BY name COLLATE NOCASE",
     )
     fun alertArtistRows(): Flow<List<AlertArtistRow>>
+
+    /**
+     * The albums' own artists, not those of single tracks. Liked is the heart, which sets
+     * bookmarkedAt; nothing sets likedDate.
+     */
+    @Query(
+        "SELECT album.id AS albumId, album.title AS title, album.bookmarkedAt IS NOT NULL AS liked, album.songCount AS songCount, " +
+            "artist.id AS artistId, artist.name AS artistName FROM album " +
+            "JOIN album_artist_map aam ON aam.albumId = album.id JOIN artist ON artist.id = aam.artistId " +
+            "WHERE album.isLocal = 0 AND (album.bookmarkedAt IS NOT NULL OR album.songCount > 1) ORDER BY album.title, album.id",
+    )
+    fun alertAlbumArtists(): Flow<List<AlbumArtistRow>>
+
+    /** The tracks of the albums that have at least one song in a playlist. */
+    @Query(
+        "SELECT sam.albumId AS albumId, song.id AS songId, song.title AS title FROM song_album_map sam " +
+            "JOIN song ON song.id = sam.songId WHERE sam.albumId IN (" +
+            "SELECT inList.albumId FROM playlist_song_map psm JOIN song_album_map inList ON inList.songId = psm.songId " +
+            "WHERE psm.playlistId = :playlistId)",
+    )
+    fun albumTracksInPlaylist(playlistId: String): Flow<List<AlbumTrack>>
 
     /** The artists of each song in a playlist, podcast episodes left out. */
     @Query(

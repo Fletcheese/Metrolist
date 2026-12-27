@@ -9,12 +9,18 @@ import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
 import com.metrolist.music.utils.ArtistNameAliases
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import javax.inject.Inject
 
 /** One notification for everything a round found. Tapping it opens the New releases list. */
 class NewReleaseNotifier(private val context: Context) {
@@ -42,6 +48,15 @@ class NewReleaseNotifier(private val context: Context) {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+        val id = (System.currentTimeMillis() / 1000).toInt()
+        val dismissed =
+            PendingIntent.getBroadcast(
+                context,
+                id,
+                Intent(context, NewReleaseDismissedReceiver::class.java)
+                    .putExtra(NewReleaseDismissedReceiver.IDS, releases.map { it.id }.toTypedArray()),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         val style = NotificationCompat.InboxStyle().setBigContentTitle(title)
         lines.take(MAX_LINES).forEach(style::addLine)
         if (lines.size > MAX_LINES) style.setSummaryText(context.getString(R.string.new_releases_more, lines.size - MAX_LINES))
@@ -52,11 +67,12 @@ class NewReleaseNotifier(private val context: Context) {
                 .setContentText(lines.joinToString())
                 .setStyle(style)
                 .setContentIntent(open)
+                .setDeleteIntent(dismissed)
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                 .build()
         // Each round's own: yesterday's, if still there, keeps what it says.
-        manager.notify(TAG, (System.currentTimeMillis() / 1000).toInt(), notification)
+        manager.notify(TAG, id, notification)
     }
 
     fun cancel() {
@@ -77,6 +93,29 @@ class NewReleaseNotifier(private val context: Context) {
         const val CHANNEL = "new_releases"
         const val TAG = "new_releases"
         const val MAX_LINES = 6
+    }
+}
+
+/** He swiped a new-releases notification away. */
+@AndroidEntryPoint
+class NewReleaseDismissedReceiver : BroadcastReceiver() {
+    @Inject
+    lateinit var newReleases: NewReleases
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val ids = intent.getStringArrayExtra(IDS)?.toSet() ?: return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                newReleases.markDismissed(ids)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    companion object {
+        const val IDS = "ids"
     }
 }
 

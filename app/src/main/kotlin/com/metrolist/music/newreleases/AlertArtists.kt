@@ -9,6 +9,7 @@ import android.content.res.Resources
 import com.metrolist.music.R
 import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
+import com.metrolist.music.playback.MyMusic
 
 /** What the rules need of an artist's row, without the artist page stored in it. */
 data class AlertArtistRow(
@@ -23,21 +24,40 @@ data class AlertArtistRow(
 /** One artist of one song in the playlist, once per place the song has in it. */
 data class PlaylistArtistSong(val artistId: String, val songId: String, val title: String)
 
+/** One of an album's own artists. [songCount] is 0 if its track list was never read. */
+data class AlbumArtistRow(
+    val albumId: String,
+    val title: String,
+    val liked: Boolean,
+    val songCount: Int,
+    val artistId: String,
+    val artistName: String,
+)
+
+data class AlbumTrack(val albumId: String, val songId: String, val title: String)
+
 enum class AlertState { ON, NOT_CHECKABLE, MUTED, OFF }
 
 /** FletchTunes (row 280): whether an artist's new releases raise an alert, and the counts that decide it. */
 data class ArtistAlert(
     val artist: AlertArtistRow,
     val songs: Int = 0,
-    val added: Boolean = false,
-    val muted: Boolean = false,
+    val choice: Choice = Choice.AUTO,
+    /** How many songs are enough. He sets it, for all devices. */
+    val minSongs: Int = MIN_SONGS,
+    val albums: ArtistAlbums = ArtistAlbums(),
 ) {
     val id get() = artist.id
+    val muted get() = choice == Choice.MUTED
+    val added get() = choice == Choice.ALWAYS
 
     /** Only a YouTube Music artist page lists releases. Local and uploaded artists have none. */
     val checkable get() = id.startsWith("UC") && !artist.isLocal && !artist.isPodcastChannel
 
-    val qualifies get() = artist.followed || added || songs >= MIN_SONGS
+    /** On the list without him having to say so. */
+    val hasReasons get() = artist.followed || albums.any || songs >= minSongs
+
+    val qualifies get() = added || hasReasons
 
     val state
         get() =
@@ -55,13 +75,20 @@ data class ArtistAlert(
             if (artist.followed) add(texts.string(R.string.release_alert_followed))
             if (added) add(texts.string(R.string.release_alert_added))
             if (!artist.followed && !added) add(texts.string(R.string.release_alert_not_followed))
+            if (albums.liked > 0) {
+                add(texts.plural(R.plurals.release_alert_albums_liked, albums.liked, albums.liked, named(texts, albums.liked, albums.likedNames)))
+            }
+            if (albums.whole > 0) {
+                val names = named(texts, albums.whole, albums.wholeNames)
+                add(texts.plural(R.plurals.release_alert_albums_whole, albums.whole, albums.whole, names, playlist ?: MyMusic.DEFAULT_NAME))
+            }
             if (playlist != null) {
-                val needed = !artist.followed && !added
+                val needed = !artist.followed && !added && !albums.any
                 add(
                     when {
-                        songs == 0 && needed -> texts.string(R.string.release_alert_no_songs_needed, playlist, MIN_SONGS)
+                        songs == 0 && needed -> texts.string(R.string.release_alert_no_songs_needed, playlist, minSongs)
                         songs == 0 -> texts.string(R.string.release_alert_no_songs, playlist)
-                        needed -> texts.plural(R.plurals.release_alert_songs_needed, songs, songs, playlist, MIN_SONGS)
+                        needed -> texts.plural(R.plurals.release_alert_songs_needed, songs, songs, playlist, minSongs)
                         else -> texts.plural(R.plurals.release_alert_songs, songs, songs, playlist)
                     },
                 )
@@ -73,7 +100,14 @@ data class ArtistAlert(
             }
         }.joinToString(" ")
 
+    private fun named(texts: Texts, count: Int, names: List<String>): String {
+        val more = count - names.size
+        val shown = names.joinToString()
+        return if (more > 0) texts.string(R.string.release_alert_albums_more, shown, more) else shown
+    }
+
     companion object {
+        /** Until he sets another number. */
         const val MIN_SONGS = 3
     }
 }
@@ -100,27 +134,101 @@ data class AlertArtists(val playlist: String?, val artists: List<ArtistAlert>) {
     }
 
     companion object {
-        /** [muted] and [added] are his own choices, artist id to name: an artist without a row is still listed. */
-        fun of(
-            rows: List<AlertArtistRow>,
-            playlist: String?,
-            songs: List<PlaylistArtistSong>,
-            muted: Map<String, String>,
-            added: Map<String, String>,
-        ): AlertArtists {
-            val counts = songs.groupBy { it.artistId }.mapValues { (_, songs) -> distinctSongs(songs) }
-            val known = rows.mapTo(HashSet()) { it.id }
-            val withoutRow =
-                (added + muted).filterKeys { it !in known }.map { (id, name) ->
-                    AlertArtistRow(id, name, null, followed = false, isLocal = false, isPodcastChannel = false)
-                }
+        /**
+         * This device's library with the shared [list] over it. The list already has the highest
+         * count of all devices, so a library that is empty or behind changes nothing here.
+         */
+        fun of(library: AlertLibrary, list: ReleaseList): AlertArtists {
+            val counts = library.songCounts
+            val rows = library.rows.associateByTo(LinkedHashMap()) { it.id }
+            (list.names.keys - rows.keys).forEach { id ->
+                val artist = list.artists[id]
+                rows[id] =
+                    AlertArtistRow(
+                        id,
+                        list.names.getValue(id),
+                        artist?.thumbnail,
+                        followed = false,
+                        isLocal = false,
+                        isPodcastChannel = artist?.podcast == true,
+                    )
+            }
             return AlertArtists(
-                playlist,
-                (rows + withoutRow).map {
-                    ArtistAlert(it, counts[it.id] ?: 0, added = it.id in added, muted = it.id in muted)
+                library.playlist ?: list.devices.filter { it.playlist != null }.maxByOrNull { it.reportedAt }?.playlist,
+                rows.values.map { row ->
+                    val shared = list.artists[row.id]
+                    ArtistAlert(
+                        if (shared?.followed == true && !row.followed) row.copy(followed = true) else row,
+                        maxOf(counts[row.id] ?: 0, shared?.songs ?: 0),
+                        list.choices[row.id] ?: Choice.AUTO,
+                        list.minSongs,
+                        (library.albums[row.id] ?: ArtistAlbums()).or(shared?.albums ?: ArtistAlbums()),
+                    )
                 },
             )
         }
+    }
+}
+
+/** What this device's own library says: its artists, and the songs of the playlist that counts. */
+data class AlertLibrary(
+    val rows: List<AlertArtistRow>,
+    val playlist: String?,
+    val songs: List<PlaylistArtistSong>,
+    val albumArtists: List<AlbumArtistRow> = emptyList(),
+    val albumTracks: List<AlbumTrack> = emptyList(),
+) {
+    val songCounts: Map<String, Int> by lazy { songs.groupBy { it.artistId }.mapValues { (_, songs) -> distinctSongs(songs) } }
+
+    /** Whole albums he likes, by the albums' own artists. */
+    val albums: Map<String, ArtistAlbums> by lazy {
+        val whole = albumArtists.groupBy { it.albumId }.filterValues { !it.first().liked && isAllInPlaylist(it) }.keys
+        albumArtists
+            .filter { (it.liked || it.albumId in whole) && !it.isCompilation }
+            .groupBy { it.artistId }
+            .mapValues { (_, rows) ->
+                val (liked, rest) = rows.distinctBy { it.albumId }.partition { it.liked }
+                ArtistAlbums(
+                    liked.size,
+                    rest.size,
+                    liked.map { it.title }.take(ArtistAlbums.MAX_NAMES),
+                    rest.map { it.title }.take(ArtistAlbums.MAX_NAMES),
+                )
+            }
+    }
+
+    private val tracks by lazy { albumTracks.groupBy { it.albumId } }
+    private val songIds by lazy { songs.mapTo(HashSet()) { it.songId } }
+    private val titlesBy by lazy { songs.groupBy({ it.artistId }, { it.title.trim().lowercase() }).mapValues { it.value.toSet() } }
+
+    /** Every song of the album. The playlist may hold one as its video, which has another id but the same title and artist. */
+    private fun isAllInPlaylist(album: List<AlbumArtistRow>): Boolean {
+        val songCount = album.first().songCount
+        val listed = tracks[album.first().albumId].orEmpty()
+        // Until the album has been opened once, only some of its songs may be known.
+        if (songCount < 2 || listed.size < songCount) return false
+        return listed.all { track ->
+            track.songId in songIds || album.any { track.title.trim().lowercase() in titlesBy[it.artistId].orEmpty() }
+        }
+    }
+
+    /** "Various Artists" is nobody, and those on its tracks are not the album's artists. */
+    private val AlbumArtistRow.isCompilation get() = artistName.trim().lowercase() in setOf("various artists", "various")
+
+    /** For the other devices. Local files have no artist they could know. */
+    fun report(): LibraryReport =
+        LibraryReport(
+            playlist,
+            rows
+                .filter { !it.isLocal && !it.id.startsWith("LA") && ReleaseListSync.ID.matches(it.id) }
+                .map { ReportedArtist(it.id, it.name, it.thumbnailUrl, it.isPodcastChannel, it.followed, songCounts[it.id] ?: 0, albums[it.id] ?: ArtistAlbums()) }
+                .filter { it.followed || it.songs > 0 || it.albums.any }
+                .take(MAX_REPORTED),
+        )
+
+    private companion object {
+        /** What the server takes in one report. */
+        const val MAX_REPORTED = 3000
 
         /** The playlist holds repeats, and the same song as both audio and video: each counts once. */
         private fun distinctSongs(songs: List<PlaylistArtistSong>): Int =

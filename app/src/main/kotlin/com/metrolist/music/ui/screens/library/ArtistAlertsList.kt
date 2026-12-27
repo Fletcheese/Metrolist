@@ -25,7 +25,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +38,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
@@ -46,6 +50,7 @@ import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.newreleases.AlertState
 import com.metrolist.music.newreleases.ArtistAlert
 import com.metrolist.music.newreleases.ArtistRecord
+import com.metrolist.music.newreleases.FoundRelease
 import com.metrolist.music.ui.component.LibrarySearchEmptyPlaceholder
 import com.metrolist.music.ui.component.LibrarySearchHeader
 import com.metrolist.music.ui.component.ReleaseAlertToggle
@@ -68,6 +73,17 @@ fun ArtistAlertsList(
     val newReleases = rememberNewReleases()
     val artists by newReleases.artists.collectAsStateWithLifecycle()
     val state by newReleases.state.collectAsStateWithLifecycle()
+    val sharedList by newReleases.list.collectAsStateWithLifecycle()
+    val finds =
+        remember(state?.releases) {
+            state?.releases.orEmpty().flatMap { release -> release.artists.map { it.id to release } }.groupBy({ it.first }, { it.second })
+        }
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickingDevice by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        newReleases.syncSoon()
+        onPauseOrDispose {}
+    }
     val sections = remember(artists, searchQuery) { artists?.sections(searchQuery) }
     val onCount = remember(artists) { artists?.artists?.count { it.state == AlertState.ON } ?: 0 }
 
@@ -114,6 +130,14 @@ fun ArtistAlertsList(
             item(key = "new_releases", contentType = CONTENT_TYPE_HEADER) {
                 NewReleasesRow { navController.navigate("artist_releases") }
             }
+            sharedList?.let { shared ->
+                item(key = "list_state") {
+                    ListState(shared, onPickDevice = { pickingDevice = true })
+                }
+                item(key = "songs_needed") {
+                    SongsNeededRow(shared.minSongs, artists?.playlist, newReleases::setMinSongs)
+                }
+            }
             if (artists?.playlist == null) {
                 item(key = "no_playlist") { Note(stringResource(R.string.release_alerts_no_playlist)) }
             }
@@ -138,8 +162,25 @@ fun ArtistAlertsList(
                     playlist = artists?.playlist,
                     // Null until the file is read, which must not look like "not checked".
                     record = state?.let { it.artists[alert.id] ?: ArtistRecord() },
+                    finds = finds[alert.id].orEmpty(),
                     onChange = { newReleases.setAlerts(alert, it) },
-                    onClick = { navController.navigate("artist/${alert.id}") },
+                    onClick = { open = if (open == alert.id) null else alert.id },
+                    details =
+                        sharedList?.takeIf { open == alert.id }?.let { shared ->
+                            {
+                                ArtistAlertDetails(
+                                    alert = alert,
+                                    list = shared,
+                                    finds = finds[alert.id].orEmpty(),
+                                    onChoose = { newReleases.choose(alert, it) },
+                                    onOpenArtist = { navController.navigate("artist/${alert.id}") },
+                                    onOpenRelease = {
+                                        newReleases.markOpened(it.id)
+                                        navController.navigate("album/${it.id}")
+                                    },
+                                )
+                            }
+                        },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -148,6 +189,11 @@ fun ArtistAlertsList(
         if (searchQuery.isBlank()) {
             item(key = "search_hint") { Note(stringResource(R.string.release_alerts_search_hint)) }
         }
+    }
+
+    val shared = sharedList
+    if (pickingDevice && shared != null) {
+        AlertDeviceDialog(shared, onPick = newReleases::setAlertDevice, onDismiss = { pickingDevice = false })
     }
 }
 
@@ -194,13 +240,15 @@ private fun ArtistAlertRow(
     alert: ArtistAlert,
     playlist: String?,
     record: ArtistRecord?,
+    finds: List<FoundRelease>,
     onChange: (Boolean) -> Unit,
     onClick: () -> Unit,
+    details: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier,
-) {
+) = Column(modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
     ) {
         AsyncImage(
             model = alert.artist.thumbnailUrl?.resize(144, 144),
@@ -219,6 +267,13 @@ private fun ArtistAlertRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary,
             )
+            if (finds.isNotEmpty()) {
+                Text(
+                    text = pluralStringResource(R.plurals.release_alert_finds, finds.size, finds.size, finds.first().title),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             if (alert.state == AlertState.ON && record != null) {
                 if (record.failures > 0) {
                     Text(
@@ -237,4 +292,5 @@ private fun ArtistAlertRow(
         }
         ReleaseAlertToggle(alert, onChange)
     }
+    details?.invoke()
 }

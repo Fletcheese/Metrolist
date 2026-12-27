@@ -1155,6 +1155,17 @@
         <item quantity="one">%1$d song in %2$s (%3$d needed).</item>
         <item quantity="other">%1$d songs in %2$s (%3$d needed).</item>
     </plurals>
+    <!-- %2$s: album names, e.g. "Night Bus, Slow Tram and 4 more" -->
+    <plurals name="release_alert_albums_liked">
+        <item quantity="one">You liked the album %2$s.</item>
+        <item quantity="other">You liked %1$d albums: %2$s.</item>
+    </plurals>
+    <!-- %3$s: the playlist, e.g. Songs I like -->
+    <plurals name="release_alert_albums_whole">
+        <item quantity="one">Every song of %2$s is in %3$s.</item>
+        <item quantity="other">Every song of %1$d albums is in %3$s: %2$s.</item>
+    </plurals>
+    <string name="release_alert_albums_more">%1$s and %2$d more</string>
     <string name="release_alert_no_songs">No songs in %1$s.</string>
     <string name="release_alert_no_songs_needed">No songs in %1$s (%2$d needed).</string>
     <string name="release_alert_no_page">Can\'t be checked: no YouTube Music artist page.</string>
@@ -1167,5 +1178,46 @@
     <string name="release_alerts_turn_on">Turn on release alerts</string>
     <string name="release_alerts_turn_off">Turn off release alerts</string>
     <string name="release_alerts_no_playlist">There is no playlist called Songs I like, so only artists you follow or add count.</string>
+    <!-- FletchTunes row 280: the list shared by all devices -->
+    <string name="release_choice_auto">Automatic</string>
+    <string name="release_choice_always">Always alert</string>
+    <string name="release_choice_muted">Muted</string>
+    <!-- %1$s: e.g. "Muted"; %2$s: a device; %3$s: e.g. "3 hours ago" -->
+    <string name="release_choice_made">%1$s, set on %2$s %3$s</string>
+    <string name="release_choice_made_before">%1$s, from before the list was shared (%2$s, %3$s)</string>
+    <string name="release_choice_late">%1$s, set on %2$s %3$s, but a newer choice had been made</string>
+    <!-- %1$s: a device; %2$s: e.g. "3 hours ago" -->
+    <string name="release_reasons_by">Song count from %1$s, %2$s</string>
+    <string name="release_alert_changes">Your changes</string>
+    <string name="release_alert_open_artist">Artist page</string>
+    <string name="release_alert_no_finds">No new releases found so far</string>
+    <plurals name="release_alert_finds">
+        <item quantity="one">%1$d new release found: %2$s</item>
+        <item quantity="other">%1$d new releases found, the latest %2$s</item>
+    </plurals>
+    <string name="release_songs_needed">Songs needed to be on the list</string>
+    <!-- %1$s: the playlist, e.g. Songs I like -->
+    <string name="release_songs_needed_desc">Different songs in %1$s, for artists you don\'t follow</string>
+    <string name="release_songs_fewer">Fewer</string>
+    <string name="release_songs_more">More</string>
+    <string name="release_this_device">this device</string>
+    <string name="release_alert_on">Alert on</string>
+    <string name="release_alert_on_this">%1$s (this device)</string>
+    <string name="release_alert_on_nobody">No device yet, so nothing alerts. Tap to pick one</string>
+    <string name="release_alert_on_not_allowed">Notifications for new releases are turned off on %1$s, so nothing alerts</string>
+    <plurals name="release_alert_on_quiet">
+        <item quantity="one">%1$s has not been heard from for %2$d day, so you may be missing alerts. Tap to pick another device</item>
+        <item quantity="other">%1$s has not been heard from for %2$d days, so you may be missing alerts. Tap to pick another device</item>
+    </plurals>
+    <!-- %1$s: e.g. "3 hours ago" -->
+    <string name="release_device_seen">Last heard from %1$s</string>
+    <string name="release_device_no_notifications">Notifications turned off there</string>
+    <!-- %1$s: the error -->
+    <string name="release_list_unreachable">The shared list can\'t be reached (%1$s). Your changes are kept and sent later; no checks or alerts until then</string>
+    <string name="release_list_alone">This list is only on this device: there is no sync token, or the server has no list yet</string>
+    <string name="new_releases_checking_on">The check is running on %1$s</string>
+    <string name="new_releases_alerted_on">Alert on %1$s</string>
+    <string name="new_releases_opened">Opened</string>
+    <string name="new_releases_dismissed">Dismissed</string>
     <string name="release_alerts_search_hint">Search to find any other artist and add them.</string>
 </resources>

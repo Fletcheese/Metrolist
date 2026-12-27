@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -60,6 +61,7 @@ class NewReleaseCheckerTest {
 
     private fun run(
         store: NewReleaseStore = NewReleaseStore(path),
+        shared: Boolean = false,
         fetch: suspend (String) -> Result<ArtistPage> = { id -> errors[id]?.let { Result.failure(it) } ?: Result.success(page(id)) },
     ) = runBlocking {
         NewReleaseChecker(
@@ -80,6 +82,8 @@ class NewReleaseCheckerTest {
             clock = { now },
             canNotify = { canNotify },
             notify = { found -> notifications += found.map { it.id } },
+            shared = shared,
+            deviceName = "Phone",
         ).run()
     }
 
@@ -252,10 +256,22 @@ class NewReleaseCheckerTest {
     }
 
     @Test
+    fun `in a shared round it neither starts one nor alerts`() {
+        baseline()
+        release("UC1", "x")
+        assertEquals(NewReleaseChecker.End.NOT_DUE, run(shared = true).end)
+        NewReleaseStore(path).update { it.inRound(now) }
+        assertEquals(1, run(shared = true).found)
+        assertTrue(notifications.isEmpty())
+        assertTrue(state().releases.single().let { it.unsent && !it.notified })
+        assertFalse(state().roundOpen)
+    }
+
+    @Test
     fun `a muted artist is not asked about`() {
         baseline()
         release("UC1", "x")
-        artists = artists.map { if (it.id == "UC1") it.copy(muted = true) else it }
+        artists = artists.map { if (it.id == "UC1") it.copy(choice = Choice.MUTED) else it }
         run()
         assertEquals(listOf("UC2", "UC3"), asked)
         assertTrue(notifications.isEmpty())
