@@ -44,6 +44,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.AndroidAutoMyMusicPlaylistKey
 import com.metrolist.music.constants.AndroidAutoSearchLocalLimitKey
 import com.metrolist.music.constants.HideExplicitKey
+import com.metrolist.music.constants.HidePlayedEpisodesKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.MediaSessionConstants
 import com.metrolist.music.constants.PlaylistSortType
@@ -51,6 +52,7 @@ import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.db.entities.QueueEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
@@ -124,6 +126,7 @@ constructor(
     internal var prepareQueue: (Queue, String?, List<MediaItem>, Boolean, List<MediaItem>) -> Unit =
         { queue, title, items, shuffle, suggestions -> service.prepareSessionQueue(queue, title, items, shuffle, suggestions) }
     internal var playSingleSong: (Queue) -> Unit = { service.playQueue(it) }
+    internal val newEpisodes = CarNewEpisodes(database)
     internal var playLoaded: suspend () -> Unit = {
         if (service.player.mediaItemCount > 0) {
             playOn()
@@ -599,8 +602,9 @@ constructor(
                         }
                     }
 
-                    AA_QUEUES -> listOfNotNull(myMusicItem()) + queueBoard.activeQueues.first().map { queue ->
-                        val artwork = queue.currentSongId?.let { database.song(it).first()?.song?.thumbnailUrl?.toUri() }
+                    AA_NEW_EPISODES -> newEpisodesChildren()
+
+                    AA_QUEUES -> listOfNotNull(myMusicItem()) + queuesWithArtwork().map { (queue, artwork) ->
                         MediaItem.Builder()
                             .setMediaId("$AA_QUEUES/${queue.id}")
                             .setMediaMetadata(
@@ -796,7 +800,7 @@ constructor(
 
     /**
      * My music, then the library's playlists by name, each playing with one tap (row 81), then the
-     * Discover group, Discover Mix, New Release Mix, Liked songs and Downloaded songs, which open.
+     * Discover group, New Episodes, Discover Mix, New Release Mix, Liked songs and Downloaded songs, which open.
      */
     private suspend fun loadPlaylistContainers(request: AndroidAutoPageRequest): List<MediaItem> {
         val likedSongCount = database.likedSongsCount().first()
@@ -816,6 +820,13 @@ constructor(
                 context.getString(R.string.discover_group_count, DiscoverGenres.ROWS.size),
                 drawableUri(R.drawable.explore_outlined),
                 MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+            ),
+            browsableMediaItem(
+                AA_NEW_EPISODES,
+                context.getString(R.string.new_episodes),
+                null,
+                drawableUri(R.drawable.podcast_feed),
+                MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS,
             ),
             browsableMediaItem(
                 AA_DISCOVER_MIX,
@@ -852,6 +863,50 @@ constructor(
         )
         return (listOfNotNull(myMusicItem()) + playlists + builtInItems).drop(request.offset).take(request.limit)
     }
+
+    /** The queues for the car's list, each with its current song's artwork, all looked up together. */
+    private suspend fun queuesWithArtwork(): List<Pair<QueueEntity, Uri?>> {
+        val queues = queueBoard.activeQueues.first()
+        val artwork =
+            queues.mapNotNull { it.currentSongId }.distinct()
+                .chunked(MAX_ANDROID_AUTO_PAGE_SIZE)
+                .flatMap { database.songThumbnails(it) }
+                .associate { it.id to it.thumbnailUrl }
+        return queues.map { it to artwork[it.currentSongId]?.toUri() }
+    }
+
+    /** New Episodes, each playing with one tap in the Podcasts queue. An empty list says why. */
+    private suspend fun newEpisodesChildren(): List<MediaItem> {
+        val episodes =
+            newEpisodes.list(
+                hideVideos = context.dataStore.get(HideVideoSongsKey, false),
+                hidePlayed = context.dataStore.get(HidePlayedEpisodesKey, true),
+                loadedId = queueBoard.loadedSongId,
+            ).getOrElse {
+                noteBrowseError(it)
+                return listOf(newEpisodesMessage(R.string.account_mix_unreachable))
+            }
+        if (episodes.isEmpty()) return listOf(newEpisodesMessage(R.string.no_new_episodes))
+        return episodes.map { episode ->
+            val show = episode.artists.firstOrNull()?.name ?: episode.album?.name
+            MediaItem.Builder()
+                .setMediaId("$AA_NEW_EPISODES/${episode.id}")
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(episode.title)
+                        .setSubtitle(show)
+                        .setArtist(show)
+                        .setArtworkUri(episode.thumbnail.toUri())
+                        .setIsPlayable(true)
+                        .setIsBrowsable(false)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
+                        .build(),
+                ).build()
+        }
+    }
+
+    private fun newEpisodesMessage(text: Int) =
+        browsableMediaItem(AA_NEW_EPISODES_MESSAGE, context.getString(text), null, drawableUri(R.drawable.info))
 
     private fun newReleaseMixMessage(text: Int) =
         browsableMediaItem("$AA_NEW_RELEASE_MIX/message", context.getString(text), null, drawableUri(R.drawable.info))
@@ -1175,6 +1230,11 @@ constructor(
                     val queueId = path.getOrNull(1) ?: return defaultResult
                     if (!resumeBoardQueue(queueId)) return defaultResult
                     throw HandledByService()
+                }
+
+                AA_NEW_EPISODES -> {
+                    val episode = path.getOrNull(1)?.let { newEpisodes.find(it) } ?: return defaultResult
+                    playInPodcastQueue(episode.toMediaMetadata().copy(isEpisode = true))
                 }
 
                 // FletchTunes: a song picked from the library or an artist's songs plays in the
@@ -1535,10 +1595,7 @@ constructor(
      * the session is then told playback is handled, so it sets no songs of its own.
      */
     private suspend fun playInPodcastQueue(episode: com.metrolist.music.models.MediaMetadata): Nothing {
-        withContext(Dispatchers.Main) {
-            service.playQueue(ListQueue(title = episode.title, items = listOf(episode.toMediaItem()), songOnly = true))
-        }
-        throw HandledByService()
+        playSingle(ListQueue(title = episode.title, items = listOf(episode.toMediaItem()), songOnly = true))
     }
 
     /**
@@ -1649,7 +1706,7 @@ constructor(
         playSingle(ListQueue(items = songs, startIndex = index, songOnly = true))
     }
 
-    /** Hands a one-song start to MusicService, as [playInPodcastQueue] does for an episode. */
+    /** Hands a one-song start to MusicService, which puts an episode in the Podcasts queue. */
     private suspend fun playSingle(queue: Queue): Nothing {
         withContext(Dispatchers.Main) { playSingleSong(queue) }
         throw HandledByService()
@@ -1733,6 +1790,8 @@ internal const val AA_QUEUES = "queues"
 internal const val AA_DISCOVER_MIX = "discover_mix"
 internal const val AA_NEW_RELEASE_MIX = "new_release_mix"
 internal const val AA_DISCOVER = "discover"
+internal const val AA_NEW_EPISODES = "new_episodes"
+private const val AA_NEW_EPISODES_MESSAGE = "new_episodes_message"
 
 /** A playable Discover row in the car: one tap plays its playlist (row 236). */
 internal const val AA_DISCOVER_PLAY = "discover_play"
@@ -1776,6 +1835,8 @@ internal fun androidAutoRootSections(raw: String): List<AndroidAutoSection> =
 internal fun isBrowsableMediaId(mediaId: String): Boolean =
     mediaId == MusicService.ROOT ||
         mediaId == AA_QUEUES ||
+        mediaId == AA_NEW_EPISODES ||
+        mediaId == AA_NEW_EPISODES_MESSAGE ||
         mediaId == AA_DISCOVER_MIX ||
         mediaId == AA_NEW_RELEASE_MIX ||
         mediaId.startsWith("$AA_NEW_RELEASE_MIX/") ||

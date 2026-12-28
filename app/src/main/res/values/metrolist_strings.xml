@@ -1117,6 +1117,7 @@
     <string name="new_release_mix">New Release Mix</string>
     <string name="new_release_mix_finding">Finding your New Release Mix…</string>
     <string name="new_release_mix_not_found">YouTube Music didn\'t offer a New Release Mix for this account</string>
+    <string name="no_new_episodes">No new episodes</string>
     <string name="account_mix_unreachable">YouTube Music could not be reached</string>
     <string name="filter_release_alerts">Release alerts</string>
     <string name="new_releases">New releases</string>

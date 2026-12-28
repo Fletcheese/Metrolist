@@ -19,9 +19,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.util.concurrent.ListenableFuture
+import com.metrolist.innertube.models.Artist
+import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.HomePage
 import com.metrolist.music.R
 import com.metrolist.music.constants.AndroidAutoMyMusicPlaylistKey
+import com.metrolist.music.constants.HidePlayedEpisodesKey
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Playlist
@@ -35,6 +38,7 @@ import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.QueueBoard
 import com.metrolist.music.playback.queues.ListQueue
+import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.utils.NewReleaseMix
 import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -73,7 +78,9 @@ class CarRequestsTest {
     private val songsLoadedToResume = mutableListOf<Int>()
     private val started = mutableListOf<String>()
     private val singles = mutableListOf<String?>()
+    private val startedQueues = mutableListOf<Queue>()
     private var playedLoaded = 0
+    private var episodeFetches = 0
 
     private val songsILike = PlaylistEntity(id = "LPlike", name = "3.\uD83C\uDFB8 Songs I like", bookmarkedAt = LocalDateTime.now())
     private val gym = PlaylistEntity(id = "LPgym", name = "Gym", bookmarkedAt = LocalDateTime.now())
@@ -97,7 +104,10 @@ class CarRequestsTest {
             links.find(link)?.also { resumed += "${it.id} shuffle=$shuffle" } != null
         }
         callback.prepareQueue = { queue, title, _, shuffle, _ -> started += "$title ${queue.queueSourceKey} shuffle=$shuffle" }
-        callback.playSingleSong = { singles += it.takeIf { queue -> queue.isSingleSong }?.singleSong?.id }
+        callback.playSingleSong = {
+            startedQueues += it
+            singles += it.takeIf { queue -> queue.isSingleSong }?.singleSong?.id
+        }
         callback.playLoaded = { playedLoaded++ }
     }
 
@@ -209,14 +219,14 @@ class CarRequestsTest {
         add(songsILike, "a")
         val tab = children(MusicService.PLAYLIST)
         assertEquals(
-            listOf(MyMusic.MEDIA_ID, "playlist/LPlike/", "playlist/LPch/", "playlist/LPgym/", AA_DISCOVER, AA_DISCOVER_MIX, AA_NEW_RELEASE_MIX, "playlist/LP_LIKED", "playlist/LP_DOWNLOADED"),
+            listOf(MyMusic.MEDIA_ID, "playlist/LPlike/", "playlist/LPch/", "playlist/LPgym/", AA_DISCOVER, AA_NEW_EPISODES, AA_DISCOVER_MIX, AA_NEW_RELEASE_MIX, "playlist/LP_LIKED", "playlist/LP_DOWNLOADED"),
             tab.map { it.mediaId },
         )
-        assertEquals(List(4) { true } + List(5) { false }, tab.map { it.mediaMetadata.isPlayable })
-        assertEquals(List(4) { false } + List(5) { true }, tab.map { it.mediaMetadata.isBrowsable })
+        assertEquals(List(4) { true } + List(6) { false }, tab.map { it.mediaMetadata.isPlayable })
+        assertEquals(List(4) { false } + List(6) { true }, tab.map { it.mediaMetadata.isBrowsable })
         assertEquals(songsILike.name, tab.first().mediaMetadata.subtitle)
         // A page at a time gives the same list.
-        assertEquals(tab.map { it.mediaId }, (0..2).flatMap { children(MusicService.PLAYLIST, it, 3) }.map { it.mediaId })
+        assertEquals(tab.map { it.mediaId }, (0..3).flatMap { children(MusicService.PLAYLIST, it, 3) }.map { it.mediaId })
     }
 
     @Test
@@ -248,6 +258,69 @@ class CarRequestsTest {
         assertEquals(listOf("$AA_QUEUES/$id"), children(AA_QUEUES).map { it.mediaId })
         add(songsILike, "a")
         assertEquals(listOf(MyMusic.MEDIA_ID, "$AA_QUEUES/$id"), children(AA_QUEUES).map { it.mediaId })
+    }
+
+    @Test
+    fun `New Episodes lists them as on the phone, and one tap plays an episode in Podcasts`() {
+        newEpisodes("ep1", "ep2", "ep3")
+        runBlocking(Dispatchers.IO) {
+            // Played to its end here.
+            database.dao.insert(SongEntity(id = "ep2", title = "ep2", duration = 100, isEpisode = true, playbackPosition = 100_000))
+        }
+        assertTrue(isBrowsableMediaId(AA_NEW_EPISODES))
+        val list = children(AA_NEW_EPISODES)
+        assertEquals(listOf("$AA_NEW_EPISODES/ep1", "$AA_NEW_EPISODES/ep3"), list.map { it.mediaId })
+        assertTrue(list.all { it.mediaMetadata.isPlayable == true && it.mediaMetadata.isBrowsable == false })
+        assertEquals("Night Signal", list.first().mediaMetadata.subtitle)
+
+        assertNull(songsSet(tap(list.last().mediaId)))
+        val started = startedQueues.single() as ListQueue
+        // What MusicService.playQueue() sends to the Podcasts queue.
+        assertEquals("ep3", started.podcastEpisodeToStart()?.id)
+        assertEquals("one browse for the list and the tap", 1, episodeFetches)
+
+        runBlocking { ApplicationProvider.getApplicationContext<Context>().dataStore.edit { it[HidePlayedEpisodesKey] = false } }
+        assertEquals(3, children(AA_NEW_EPISODES).size)
+    }
+
+    @Test
+    fun `an episode tapped in a list from before the app restarted is looked up again`() {
+        newEpisodes("ep1")
+        assertNull(songsSet(tap("$AA_NEW_EPISODES/ep1")))
+        assertEquals("ep1", (startedQueues.single() as ListQueue).podcastEpisodeToStart()?.id)
+        assertNull(songsSet(tap("$AA_NEW_EPISODES/gone")))
+        assertEquals(1, startedQueues.size)
+    }
+
+    @Test
+    fun `New Episodes says so when there are none or YouTube is out of reach`() {
+        newEpisodes()
+        assertEquals("s${R.string.no_new_episodes}", children(AA_NEW_EPISODES).single().mediaMetadata.title)
+        callback.newEpisodes.fetch = { Result.failure(IOException("no network")) }
+        val message = children(AA_NEW_EPISODES).single()
+        assertEquals("s${R.string.account_mix_unreachable}", message.mediaMetadata.title)
+        assertFalse(message.mediaMetadata.isPlayable!!)
+        assertTrue(children(message.mediaId).isEmpty())
+    }
+
+    @Test
+    fun `each queue in the Queues tab has its current song's artwork, in the queues' order`() {
+        runBlocking(Dispatchers.IO) {
+            listOf("a", "b").forEach { database.dao.insert(SongEntity(id = it, title = it, thumbnailUrl = "https://example.com/$it.jpg")) }
+            database.dao.insert(SongEntity(id = "c", title = "c"))
+        }
+        listOf("One" to "a", "Two" to "b", "Three" to "c", "Four" to "a").forEach { (name, song) ->
+            runBlocking { board.startQueue("list:$name", name, listOf(MediaMetadata(song, song, emptyList(), 100))) }
+        }
+        val queues = runBlocking { board.activeQueues.first() }
+        val tab = children(AA_QUEUES)
+        assertEquals(4, tab.size)
+        assertEquals(queues.map { it.title }, tab.map { it.mediaMetadata.title })
+        val artwork = tab.associate { it.mediaMetadata.title.toString() to it.mediaMetadata.artworkUri.toString() }
+        assertEquals("https://example.com/a.jpg", artwork["One"])
+        assertEquals("https://example.com/b.jpg", artwork["Two"])
+        assertEquals("https://example.com/a.jpg", artwork["Four"])
+        assertTrue(artwork.getValue("Three").startsWith("android.resource://"))
     }
 
     @Test
@@ -369,6 +442,17 @@ class CarRequestsTest {
             ids.forEach { database.dao.insert(SongEntity(id = it, title = it)) }
         }
         database.dao.addSongsToPlaylist(Playlist(playlist, 0, emptyList()), ids.map { it to null }, false)
+    }
+
+    /** What YouTube Music gives as New Episodes. */
+    private fun newEpisodes(vararg ids: String) {
+        callback.newEpisodes.fetch = {
+            episodeFetches++
+            Result.success(
+                ids.map { SongItem(id = it, title = it, artists = listOf(Artist("Night Signal", null)), thumbnail = "https://example.com/$it.jpg", isEpisode = true) },
+            )
+        }
+        callback.newEpisodes.fillShows = { it }
     }
 
     private fun queueOf(playlist: PlaylistEntity, vararg ids: String): String = runBlocking {

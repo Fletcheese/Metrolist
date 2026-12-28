@@ -11,3 +11,9 @@ data class EpisodePosition(
     val playbackPosition: Long?,
     val duration: Int,
 )
+
+/** FletchTunes: a song's artwork. */
+data class SongThumbnail(
+    val id: String,
+    val thumbnailUrl: String?,
+)

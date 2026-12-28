@@ -771,6 +771,10 @@ interface DatabaseDao {
     @Query("SELECT * FROM song WHERE id IN (:songIds)")
     suspend fun getSongsByIds(songIds: List<String>): List<Song>
 
+    /** FletchTunes: only the artwork, for a list of queues. */
+    @Query("SELECT id, thumbnailUrl FROM song WHERE id IN (:songIds)")
+    suspend fun songThumbnails(songIds: List<String>): List<com.metrolist.music.db.entities.SongThumbnail>
+
     @Transaction
     @Query("SELECT * FROM song WHERE dateDownload IS NOT NULL AND isDownloaded = 0")
     fun cachePlaylistSongs(): Flow<List<Song>>
