@@ -750,7 +750,8 @@ class MainActivity : FragmentActivity() {
                 LaunchedEffect(Unit) {
                     val lastSeenVersion = dataStore.data.first()[LastSeenVersionKey] ?: ""
                     val currentVersion = BuildConfig.BASE_VERSION_NAME
-                    if (lastSeenVersion != currentVersion) {
+                    // The list is of the original project's releases, which this fork does not follow.
+                    if (BuildConfig.UPDATER_AVAILABLE && lastSeenVersion != currentVersion) {
                         showChangelog.value = true
                     }
                 }

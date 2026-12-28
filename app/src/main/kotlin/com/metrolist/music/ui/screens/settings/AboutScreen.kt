@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens.settings
 
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -274,8 +275,10 @@ fun AboutScreen(
             
                     Spacer(Modifier.height(8.dp))
             
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // A long version takes the whole line, and the other labels go under it.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
