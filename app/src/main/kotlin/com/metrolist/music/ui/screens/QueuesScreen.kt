@@ -73,6 +73,8 @@ import com.metrolist.music.R
 import com.metrolist.music.db.entities.QueueEntity
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.listentogether.RoomRole
+import com.metrolist.music.logging.AppLog
+import com.metrolist.music.logging.launchQueue
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.queue.PodcastQueue
 import com.metrolist.music.playback.queues.ListQueue
@@ -119,9 +121,7 @@ fun QueuesScreen(
             playerConnection?.requestOpenQueueSheet()
             return
         }
-        scope.launch {
-            val songs = viewModel.queueBoard.loadSongs(queue.id)
-            if (songs.isEmpty()) return@launch
+        AppLog.starts.launchQueue(scope, queue.sourceKey ?: queue.id, { viewModel.queueBoard.loadSongs(queue.id) }) { songs ->
             playerConnection?.playQueue(
                 ListQueue(
                     title = queue.title,

@@ -81,6 +81,7 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
@@ -202,7 +203,10 @@ import com.metrolist.music.extensions.toPersistQueue
 import com.metrolist.music.extensions.toQueue
 import com.metrolist.music.logging.AppLog
 import com.metrolist.music.logging.PlayerMoment
+import com.metrolist.music.logging.StartLoads
+import com.metrolist.music.logging.StartSink
 import com.metrolist.music.logging.audioOutputs
+import com.metrolist.music.logging.launchQueue
 import com.metrolist.music.logging.playWhenReadyReason
 import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.models.MediaMetadata as SongMetadata
@@ -1898,6 +1902,7 @@ class MusicService :
             onStatsReady = this@MusicService,
         )
         historyReporters[player] = historyReporter
+        if (AppLog.enabled) player.addAnalyticsListener(StartLoads(AppLog.starts))
         player.addAnalyticsListener(historyReporter.statsListener)
         player.addAnalyticsListener(historyReporter.listener)
 
@@ -2433,8 +2438,8 @@ class MusicService :
         originalQueueSize = 0
         if (queue.preloadItem != null) {
             logStartReady(sid, queue.preloadItem!!.id)
-            player.setMediaItem(queue.preloadItem!!.toMediaItem())
-            player.prepare()
+            AppLog.starts.timed(sid, "set_items", "songs" to 1) { player.setMediaItem(queue.preloadItem!!.toMediaItem()) }
+            AppLog.starts.timed(sid, "prepare") { player.prepare() }
             player.playWhenReady = playWhenReady
         }
         val loading = scope.launch(SilentHandler + AppLog.starts.carry(sid)) {
@@ -2491,18 +2496,20 @@ class MusicService :
                 )
             } else {
                 logStartReady(sid, initialStatus.items.getOrNull(initialStatus.mediaItemIndex.coerceAtLeast(0))?.mediaId)
-                player.setMediaItems(
-                    initialStatus.items,
-                    if (initialStatus.mediaItemIndex >
-                        0
-                    ) {
-                        initialStatus.mediaItemIndex
-                    } else {
-                        0
-                    },
-                    initialStatus.position,
-                )
-                player.prepare()
+                AppLog.starts.timed(sid, "set_items", "songs" to initialStatus.items.size, "from_ms" to initialStatus.position) {
+                    player.setMediaItems(
+                        initialStatus.items,
+                        if (initialStatus.mediaItemIndex >
+                            0
+                        ) {
+                            initialStatus.mediaItemIndex
+                        } else {
+                            0
+                        },
+                        initialStatus.position,
+                    )
+                }
+                AppLog.starts.timed(sid, "prepare") { player.prepare() }
                 player.playWhenReady = playWhenReady
             }
 
@@ -3349,7 +3356,9 @@ class MusicService :
         loudnessDb: Double?,
         perceptualLoudnessDb: Double?,
         preserveCachedIfMissing: Boolean = false,
+        askedAt: Long = SystemClock.elapsedRealtime(),
     ) = runBlocking(Dispatchers.Main.immediate) {
+        AppLog.starts.step("main_wait", song = mediaId, at = askedAt, took = SystemClock.elapsedRealtime() - askedAt)
         val targetPlayer = playerProvider() ?: return@runBlocking
         if (playerNormalizationProcessors[targetPlayer] !== processor ||
             targetPlayer.currentMediaItem?.mediaId != mediaId
@@ -3581,6 +3590,9 @@ class MusicService :
         }
     }
 
+    /** True while the app itself moves an episode to its saved place. */
+    private var puttingPlaceBack = false
+
     /**
      * Resumes an episode from the same merged position its listened marker shows: the furthest of
      * the locally saved position and YouTube's playbackProgress (remembered from the list it was
@@ -3621,7 +3633,13 @@ class MusicService :
                     return@withContext
                 }
                 val seekTo = swap?.toUpload(target) ?: target
-                player.seekTo(seekTo)
+                // Not a jump of his: saved as one, it would go to the other devices as the newest place.
+                puttingPlaceBack = true
+                try {
+                    player.seekTo(seekTo)
+                } finally {
+                    puttingPlaceBack = false
+                }
                 Timber.tag(TAG).d(
                     "Restored episode position: $episodeId to ${target}ms (local=${savedPosition}ms, youtube=$youtubePercent% of ${durationMs}ms)" +
                         (swap?.let { " = ${seekTo}ms of ad-free upload ${it.videoId}" } ?: ""),
@@ -3819,6 +3837,7 @@ class MusicService :
         @Player.State playbackState: Int,
     ) {
         updateInitialBufferRecovery(playbackState)
+        if (playbackState == Player.STATE_READY) AppLog.starts.step("player_ready", song = player.currentMediaItem?.mediaId)
 
         if (playbackState == Player.STATE_ENDED) {
             player.currentMediaItem?.mediaId?.let { mediaId ->
@@ -5544,6 +5563,24 @@ class MusicService :
                             format,
                             streamFormats,
                         )
+
+                    override fun onCodecInitialized(
+                        name: String,
+                        configuration: MediaCodecAdapter.Configuration,
+                        initializedTimestampMs: Long,
+                        initializationDurationMs: Long,
+                    ) {
+                        AppLog.starts.step("decoder", at = initializedTimestampMs, took = initializationDurationMs, more = listOf("name" to name))
+                        super.onCodecInitialized(name, configuration, initializedTimestampMs, initializationDurationMs)
+                    }
+
+                    override fun onOutputFormatChanged(
+                        format: Format,
+                        mediaFormat: android.media.MediaFormat?,
+                    ) {
+                        AppLog.starts.step("format")
+                        super.onOutputFormatChanged(format, mediaFormat)
+                    }
                 }
         }
 
@@ -5566,6 +5603,7 @@ class MusicService :
                     SonicAudioProcessor(),
                 ),
             ).build()
+            .let { if (AppLog.enabled) StartSink(it, AppLog.starts) else it }
     }
 
     override fun onPlaybackStatsReady(
@@ -5727,9 +5765,10 @@ class MusicService :
         queueTitle = title
         originalQueueSize = 1
         if (!dataStore.get(PersistentShuffleAcrossQueuesKey, false)) player.shuffleModeEnabled = false
-        logStartReady(AppLog.starts.currentId(), song.id)
-        player.setMediaItem(song.toMediaItem())
-        player.prepare()
+        val sid = AppLog.starts.currentId()
+        logStartReady(sid, song.id)
+        AppLog.starts.timed(sid, "set_items", "songs" to 1) { player.setMediaItem(song.toMediaItem()) }
+        AppLog.starts.timed(sid, "prepare") { player.prepare() }
         player.playWhenReady = playWhenReady
 
         scope.launch(SilentHandler) {
@@ -6372,10 +6411,8 @@ class MusicService :
             }
             return
         }
-        scope.launch(SilentHandler) {
-            val queue = queueBoard.queueFlow(id).first() ?: return@launch
-            val songs = queueBoard.loadSongs(id)
-            if (songs.isEmpty()) return@launch
+        AppLog.starts.launchQueue(scope, id, { queueBoard.loadSongs(id) }, SilentHandler) { songs ->
+            val queue = queueBoard.queueFlow(id).first() ?: return@launchQueue
             // Saved first, so the switch's sync flush already sends song 1 at 0:00. Songs are
             // saved in play order, so index 0 is the first song in shuffle order when shuffled.
             runCatching { queueBoard.recordPlaybackState(id, 0, songs.first().id, 0L) }
@@ -7421,6 +7458,15 @@ class MusicService :
     ) {
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
             scheduleCrossfade()
+        }
+        // A pause saves the place and the 10 s timer only runs while playing, so nothing else saves this one.
+        if (!puttingPlaceBack && !isSilenceSkipping &&
+            com.metrolist.music.playback.queue.jumpedWhilePaused(reason, player.playWhenReady, oldPosition, newPosition)
+        ) {
+            recordActiveQueuePlayback()
+            player.currentMediaItem?.metadata?.takeIf { it.isEpisode }?.let { episode ->
+                saveEpisodePosition(episode.id, storedPosition(episode.id, newPosition.positionMs))
+            }
         }
         // Row 252: exactly where an episode was left, for the transition that follows.
         val leftId = oldPosition.mediaItem?.takeIf { it.metadata?.isEpisode == true }?.mediaId

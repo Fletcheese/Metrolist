@@ -6,7 +6,10 @@
 package com.metrolist.music.logging
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.launch
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -15,6 +18,9 @@ import kotlin.coroutines.EmptyCoroutineContext
  * how it ended instead. Events: `start.request`, `start.queue_loaded`, `start.stream`,
  * `start.error`, then `start.playing` or `start.end`. `sid` ties one start's events together and
  * `ms` counts from its request.
+ *
+ * `start.steps` follows the last one: what happened on the way ([step]), in one line, so that the
+ * wait between finding the audio and hearing it can be split up.
  *
  * One start is followed at a time, since a new one takes over the player. The code a start runs
  * through finds its id in [currentId], which [within] and [carry] pass along, so a tap on the phone
@@ -26,6 +32,8 @@ class StartTracker internal constructor(
     private val clock: () -> Long,
     private val later: (Long, () -> Unit) -> Unit,
     private val surroundings: () -> List<Pair<String, Any?>>,
+    /** Runs something on the main thread after a delay. It coming late is how a busy main thread shows. */
+    private val beat: ((Long, () -> Unit) -> Unit)? = null,
 ) {
     private class Start(val sid: Int, val at: Long, val target: List<String?>) {
         /** The player has been told what to play; until then, what is heard is still the last thing. */
@@ -34,6 +42,10 @@ class StartTracker internal constructor(
         var error: String? = null
         var ended = false
         val sources = HashSet<String>()
+        val steps = LinkedHashMap<String, Any?>()
+        var beatDue = 0L
+        var stall = 0L
+        var stallEnd = 0L
     }
 
     private val current = ThreadLocal<Int?>()
@@ -81,7 +93,67 @@ class StartTracker internal constructor(
         val around = surroundings()
         val sid = open(from, kind, list, song, shuffle, name, caller, around)
         later(GIVE_UP_MS) { end(sid, "never_played") }
+        nextBeat(sid)
         return sid
+    }
+
+    @Synchronized
+    private fun nextBeat(sid: Int) {
+        val start = active(sid) ?: return
+        val post = beat ?: return
+        noteStall(start)
+        if (since(start) >= BEAT_FOR_MS) {
+            start.beatDue = 0
+            return
+        }
+        start.beatDue = clock() + BEAT_MS
+        post(BEAT_MS) { nextBeat(sid) }
+    }
+
+    private fun noteStall(start: Start) {
+        val late = if (start.beatDue == 0L) 0L else clock() - start.beatDue
+        if (late > start.stall) {
+            start.stall = late
+            start.stallEnd = since(start)
+        }
+    }
+
+    /**
+     * Something on the way to sound, at [at] on the clock; [took] is how long it took, from [at] on
+     * unless it says otherwise. Goes into `start.steps` as `name_ms`, counted from the request, with
+     * `name_took` and [more]; the second time as `name_2_ms`, and later ones are left out. Without a
+     * [sid] it is the start whose song the player has, and only if [song], where given, is that song.
+     * Any thread.
+     */
+    @Synchronized
+    fun step(
+        name: String,
+        sid: Int? = null,
+        song: String? = null,
+        at: Long = clock(),
+        took: Long? = null,
+        more: List<Pair<String, Any?>> = emptyList(),
+    ) {
+        val start = latest?.takeIf { !it.ended && it.ready && at >= it.at } ?: return
+        if ((sid != null && sid != start.sid) || (song != null && song != start.song)) return
+        val key = listOf(name, "${name}_2").firstOrNull { "${it}_ms" !in start.steps } ?: return
+        start.steps["${key}_ms"] = at - start.at
+        if (took != null) start.steps["${key}_took"] = took
+        more.forEach { (field, value) -> start.steps["${key}_$field"] = value }
+    }
+
+    /** Runs [block] as step [name] of start [sid]. */
+    fun <T> timed(sid: Int?, name: String, vararg more: Pair<String, Any?>, block: () -> T): T {
+        if (sid == null) return block()
+        val at = clock()
+        return block().also { step(name, sid, at = at, took = clock() - at, more = more.asList()) }
+    }
+
+    private fun logSteps(start: Start) {
+        noteStall(start)
+        val stall = if (start.stall > 0) listOf("stall_took" to start.stall, "stall_end_ms" to start.stallEnd) else emptyList()
+        if (start.steps.isEmpty() && stall.isEmpty()) return
+        log("start.steps", listOf<Pair<String, Any?>>("sid" to start.sid) + start.steps.toList() + stall)
     }
 
     @Synchronized
@@ -211,14 +283,41 @@ class StartTracker internal constructor(
                 "after_error" to start.error,
             ),
         )
+        logSteps(start)
     }
 
     private fun finish(start: Start, result: String, vararg more: Pair<String, Any?>) {
         start.ended = true
         log("start.end", listOf<Pair<String, Any?>>("sid" to start.sid, "result" to result, "ms" to since(start)) + more)
+        logSteps(start)
     }
 
     companion object {
         const val GIVE_UP_MS = 60_000L
+
+        /** How often the main thread is asked for a sign of life, and for how long at most. */
+        const val BEAT_MS = 25L
+        const val BEAT_FOR_MS = 10_000L
     }
+}
+
+/**
+ * Starts a saved queue: [load] reads its songs, then [play] hands them to the player. The request is
+ * logged before the read, so that `queue_loaded` counts it.
+ */
+fun <T> StartTracker.launchQueue(
+    scope: CoroutineScope,
+    list: String,
+    load: suspend () -> List<T>,
+    context: CoroutineContext = EmptyCoroutineContext,
+    play: suspend (List<T>) -> Unit,
+): Job {
+    val sid = begin(from = "app", kind = "queue", list = list)
+    val job =
+        scope.launch(context + carry(sid)) {
+            val songs = load()
+            if (songs.isEmpty()) end(sid, "nothing_found") else play(songs)
+        }
+    job.invokeOnCompletion { if (it is CancellationException) end(sid, "cancelled") else threw(sid, it) }
+    return job
 }

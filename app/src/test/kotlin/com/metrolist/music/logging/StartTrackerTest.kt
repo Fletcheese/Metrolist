@@ -148,4 +148,107 @@ class StartTrackerTest {
         assertNull(starts.begin("app", "list"))
         assertEquals(0, events.size + timers.size)
     }
+
+    private val beats = ArrayDeque<Pair<Long, () -> Unit>>()
+    private val beating =
+        StartTracker(
+            log = { name, fields -> events += name to fields.toMap().filterValues { it != null } },
+            enabled = { on },
+            clock = { clock },
+            later = { _, _ -> },
+            surroundings = { emptyList() },
+            beat = { delay, action -> beats += clock + delay to action },
+        )
+
+    /** The main thread is free until [until]: what is due by then runs on time. */
+    private fun freeUntil(until: Long) {
+        while (beats.isNotEmpty() && beats.first().first <= until) {
+            val (at, action) = beats.removeFirst()
+            clock = maxOf(clock, at)
+            action()
+        }
+        clock = maxOf(clock, until)
+    }
+
+    @Test
+    fun `what happened on the way to sound is one line, counted from the request`() {
+        val sid = starts.request("app", "queue", list = "q1")
+        starts.step("decoder")
+        clock += 100
+        starts.ready(sid, "song1")
+        starts.timed(sid, "set_items", "songs" to 724, "from_ms" to 80_000L) { clock += 40 }
+        starts.step("load", song = "song1", at = clock + 10, more = listOf("byte" to 0L))
+        starts.step("load", song = "another", at = clock + 11)
+        starts.step("load_end", song = "song1", at = 900, took = 50)
+        clock += 300
+        starts.step("load", song = "song1", more = listOf("byte" to 5_000L))
+        starts.step("load", song = "song1", more = listOf("byte" to 6_000L))
+        assertEquals(1, events.size)
+        clock += 60
+        starts.playing("song1")
+        assertEquals(listOf("start.request", "start.playing", "start.steps"), names())
+        assertEquals(
+            mapOf<String, Any?>(
+                "sid" to 1,
+                "set_items_ms" to 100L, "set_items_took" to 40L, "set_items_songs" to 724, "set_items_from_ms" to 80_000L,
+                "load_ms" to 150L, "load_byte" to 0L,
+                "load_2_ms" to 440L, "load_2_byte" to 5_000L,
+            ),
+            last(),
+        )
+        starts.step("output")
+        assertEquals(3, events.size)
+    }
+
+    @Test
+    fun `the longest time the main thread was busy is noted, also when it lasts until the sound`() {
+        val sid = beating.request("app", "queue")
+        beating.ready(sid, "song1")
+        freeUntil(1_100)
+        clock = 1_500 // busy
+        freeUntil(1_700)
+        clock = 1_800 // busy, but shorter
+        freeUntil(1_900)
+        beating.playing("song1")
+        val steps = last()
+        assertEquals(500L, steps["stall_end_ms"])
+        assertEquals(400.0, (steps["stall_took"] as Long).toDouble(), StartTracker.BEAT_MS.toDouble())
+        // Over: no more signs of life are asked for.
+        freeUntil(3_000)
+        assertEquals(0, beats.size)
+
+        val second = beating.request("app", "queue")
+        beating.ready(second, "song2")
+        clock += 800
+        beating.playing("song2")
+        assertEquals(800L, last()["stall_end_ms"])
+    }
+
+    @Test
+    fun `the main thread is not asked for longer than ten seconds`() {
+        beating.request("app", "queue")
+        freeUntil(clock + 60_000)
+        assertEquals(0, beats.size)
+        assertEquals(1, events.size)
+    }
+
+    @Test
+    fun `a saved queue's request is logged before its songs are read, and the read counts`() =
+        runBlocking {
+            starts
+                .launchQueue(this, "q1", {
+                    assertEquals(listOf("start.request"), names())
+                    clock += 200
+                    listOf("a", "b")
+                }) { songs ->
+                    // What playQueue() does.
+                    val sid = starts.begin("app", "queue", list = "q1")
+                    clock += 15
+                    starts.queueLoaded(sid, songs.size)
+                }.join()
+            assertEquals(listOf("start.request", "start.queue_loaded"), names())
+            assertEquals(215L, last()["ms"])
+            starts.launchQueue(this, "q2", { emptyList<String>() }) { error("nothing to play") }.join()
+            assertEquals("nothing_found", last()["result"])
+        }
 }

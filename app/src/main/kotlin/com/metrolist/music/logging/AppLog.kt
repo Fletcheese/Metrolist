@@ -50,7 +50,7 @@ object AppLog {
 
     val enabled: Boolean get() = sink != null
 
-    val starts = StartTracker(::add, { enabled }, { SystemClock.elapsedRealtime() }, ::later, ::surroundings)
+    val starts = StartTracker(::add, { enabled }, { SystemClock.elapsedRealtime() }, ::later, ::surroundings, beat = ::later)
     val controls = ControlTracker(::add, { enabled }, { SystemClock.elapsedRealtime() }, ::later)
 
     fun install(context: Context) {
