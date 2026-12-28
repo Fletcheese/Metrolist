@@ -202,6 +202,9 @@ import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toPersistQueue
 import com.metrolist.music.extensions.toQueue
 import com.metrolist.music.logging.AppLog
+import com.metrolist.music.playback.queue.EPISODE_PLACE_MIN_MS
+import com.metrolist.music.playback.queue.placeLeft
+import com.metrolist.music.playback.queue.placeToKeep
 import com.metrolist.music.logging.PlayerMoment
 import com.metrolist.music.logging.StartLoads
 import com.metrolist.music.logging.StallTracker
@@ -3606,7 +3609,7 @@ class MusicService :
         episodeId: String,
         positionMs: Long,
     ) {
-        if (positionMs < 3000) return // Don't save if less than 3 seconds played
+        if (positionMs < EPISODE_PLACE_MIN_MS) return // Don't save if less than 3 seconds played
         scope.launch(Dispatchers.IO + SilentHandler) {
             database.updatePlaybackPosition(episodeId, positionMs)
             Timber.tag(TAG).d("Saved episode position: $episodeId at ${positionMs}ms")
@@ -3802,7 +3805,7 @@ class MusicService :
                     dropEverywhere(episodeId, "finished in FletchTunes")
                 }
             } else if (previousEpisodePosition > 0) {
-                saveEpisodePosition(episodeId, previousEpisodePosition)
+                saveEpisodePosition(episodeId, placeToKeep(leftAt?.positionMs, previousEpisodePosition))
             }
             if (left) {
                 // Row 258: the next play of it decides its source afresh (from the stored answer).
@@ -7639,12 +7642,16 @@ class MusicService :
         ) {
             recordActiveQueuePlayback()
             player.currentMediaItem?.metadata?.takeIf { it.isEpisode }?.let { episode ->
-                saveEpisodePosition(episode.id, storedPosition(episode.id, newPosition.positionMs))
+                previousEpisodePosition = storedPosition(episode.id, newPosition.positionMs)
+                saveEpisodePosition(episode.id, previousEpisodePosition)
             }
+            // As after a pause; several jumps in a row go up as one.
+            queueBoard.nudgeSync(com.metrolist.music.playback.queue.QueueBoard.SyncNudge.FLUSH)
         }
         // Row 252: exactly where an episode was left, for the transition that follows.
         val leftId = oldPosition.mediaItem?.takeIf { it.metadata?.isEpisode == true }?.mediaId
-        if (leftId != null && (leftId != newPosition.mediaItem?.mediaId || oldPosition.mediaItemIndex != newPosition.mediaItemIndex)) {
+        val leftMs = placeLeft(oldPosition, newPosition)
+        if (leftId != null && leftMs != null) {
             val timeline = player.currentTimeline
             val durationMs =
                 oldPosition.mediaItemIndex.takeIf { it in 0 until timeline.windowCount }
@@ -7654,7 +7661,7 @@ class MusicService :
             episodeLeft =
                 EpisodeLeft(
                     id = leftId,
-                    positionMs = storedPosition(leftId, oldPosition.positionMs),
+                    positionMs = storedPosition(leftId, leftMs),
                     durationMs = if (durationMs > 0) storedDuration(leftId, durationMs) else 0L,
                 )
         }
