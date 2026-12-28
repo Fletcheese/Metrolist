@@ -52,6 +52,7 @@ object AppLog {
 
     val starts = StartTracker(::add, { enabled }, { SystemClock.elapsedRealtime() }, ::later, ::surroundings, beat = ::later)
     val controls = ControlTracker(::add, { enabled }, { SystemClock.elapsedRealtime() }, ::later)
+    val stalls = StallTracker(::add, { enabled }, { SystemClock.elapsedRealtime() }, ::later, ::network)
 
     fun install(context: Context) {
         if (writer != null) return

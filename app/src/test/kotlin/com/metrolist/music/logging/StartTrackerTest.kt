@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import android.media.AudioManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -222,6 +223,22 @@ class StartTrackerTest {
         clock += 800
         beating.playing("song2")
         assertEquals(800L, last()["stall_end_ms"])
+    }
+
+    @Test
+    fun `where in the song the sound started is logged`() {
+        val sid = starts.request("app", "song")
+        starts.ready(sid, "song1")
+        starts.playing("song1", 600_000)
+        assertEquals(600_000L, events.first { it.first == "start.playing" }.second["from_ms"])
+    }
+
+    @Test
+    fun `what another app does to the sound has its own words`() {
+        assertEquals("lost", audioFocusName(AudioManager.AUDIOFOCUS_LOSS))
+        assertEquals("lost_for_a_moment", audioFocusName(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT))
+        assertEquals("quieter_for_a_moment", audioFocusName(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK))
+        assertEquals("back", audioFocusName(AudioManager.AUDIOFOCUS_GAIN))
     }
 
     @Test

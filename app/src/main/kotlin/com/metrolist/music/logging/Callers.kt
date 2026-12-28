@@ -6,6 +6,7 @@
 package com.metrolist.music.logging
 
 import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -91,6 +92,19 @@ internal fun controlAction(command: Int): String? =
         Player.COMMAND_SET_SHUFFLE_MODE -> "shuffle"
         Player.COMMAND_SET_REPEAT_MODE -> "repeat"
         else -> null
+    }
+
+/** What Android says about the sound: another app needs it, or it is free again. */
+internal fun audioFocusName(change: Int): String =
+    when (change) {
+        AudioManager.AUDIOFOCUS_LOSS -> "lost"
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "lost_for_a_moment"
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "quieter_for_a_moment"
+        AudioManager.AUDIOFOCUS_GAIN,
+        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+        -> "back"
+        else -> "other_$change"
     }
 
 internal fun playWhenReadyReason(reason: Int): String =

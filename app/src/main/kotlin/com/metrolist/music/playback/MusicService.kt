@@ -204,7 +204,9 @@ import com.metrolist.music.extensions.toQueue
 import com.metrolist.music.logging.AppLog
 import com.metrolist.music.logging.PlayerMoment
 import com.metrolist.music.logging.StartLoads
+import com.metrolist.music.logging.StallTracker
 import com.metrolist.music.logging.StartSink
+import com.metrolist.music.logging.audioFocusName
 import com.metrolist.music.logging.audioOutputs
 import com.metrolist.music.logging.launchQueue
 import com.metrolist.music.logging.playWhenReadyReason
@@ -215,9 +217,11 @@ import com.metrolist.music.models.PersistQueue
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.alarm.MusicAlarmScheduler
 import com.metrolist.music.playback.alarm.MusicAlarmStore
+import com.metrolist.music.playback.audio.LoudnessSet
 import com.metrolist.music.playback.audio.SilenceDetectorAudioProcessor
 import com.metrolist.music.playback.queues.EmptyQueue
 import com.metrolist.music.playback.queue.AlarmStart
+import com.metrolist.music.playback.queue.EpisodeStart
 import com.metrolist.music.playback.queue.PlaylistLink
 import com.metrolist.music.playback.queue.PlaylistQueues
 import com.metrolist.music.playback.queue.PlayerPlace
@@ -273,6 +277,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -766,6 +771,7 @@ class MusicService :
     private var openedAudioEffectSessionId: Int = C.AUDIO_SESSION_ID_UNSET
     private val historyReporters = HashMap<Player, YouTubeHistoryReporter>()
     private val playerNormalizationProcessors = HashMap<Player, VolumeNormalizationAudioProcessor>()
+    private val loudnessSet = LoudnessSet<VolumeNormalizationAudioProcessor>()
     private val playerEqualizerProcessors = HashMap<Player, CustomEqualizerAudioProcessor>()
 
     private var loudnessSetupJob: Job? = null
@@ -1927,7 +1933,27 @@ class MusicService :
                 .build()
     }
 
+    /** The log: why the app itself pauses or plays, while it does. Otherwise it would read as asked for. */
+    private var soundReason: String? = null
+
+    private inline fun becauseOfSound(why: String, action: () -> Unit) {
+        soundReason = why
+        try {
+            action()
+        } finally {
+            soundReason = null
+        }
+    }
+
     private fun handleAudioFocusChange(focusChange: Int) {
+        if (AppLog.enabled) {
+            AppLog.event(
+                "audio.focus",
+                "change" to audioFocusName(focusChange),
+                "playing" to player.isPlaying,
+                "song" to player.currentMediaItem?.mediaId,
+            )
+        }
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
@@ -1941,7 +1967,7 @@ class MusicService :
                         delay(300)
                         if (hasAudioFocus && wasPlayingBeforeAudioFocusLoss && !player.isPlaying) {
                             if (castConnectionHandler?.isCasting?.value != true) {
-                                player.play()
+                                becauseOfSound("interruption_over") { player.play() }
                             }
                             wasPlayingBeforeAudioFocusLoss = false
                         }
@@ -1958,7 +1984,7 @@ class MusicService :
                 audioFocusVolumeMultiplier.value = 1f
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
                 if (player.isPlaying) {
-                    player.pause()
+                    becauseOfSound("interrupted") { player.pause() }
                 }
                 abandonAudioFocus()
                 lastAudioFocusState = focusChange
@@ -1969,7 +1995,7 @@ class MusicService :
                 audioFocusVolumeMultiplier.value = 1f
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
                 if (player.isPlaying) {
-                    player.pause()
+                    becauseOfSound("interrupted") { player.pause() }
                 }
                 lastAudioFocusState = focusChange
             }
@@ -2413,6 +2439,8 @@ class MusicService :
         recordActiveQueuePlayback()
         activeQueueBoardId = null
         val generation = ++boardQueueGeneration
+        val placeAlreadyRead = episodePlaceRead
+        episodePlaceRead = false
 
         startedSuggestions.clear()
         chosenSongs.clear()
@@ -2481,6 +2509,17 @@ class MusicService :
                 AppLog.starts.end(sid, "nothing_found")
                 return@launch
             }
+            // A queue opened on an episode starts where the episode was left, as restoreEpisodePosition
+            // would otherwise move it to a moment later, opening the audio again.
+            if (queue.preloadItem == null && !placeAlreadyRead) {
+                val episode = initialStatus.items.getOrNull(initialStatus.mediaItemIndex.coerceAtLeast(0))?.metadata?.takeIf { it.isEpisode }
+                val place = episode?.let { knownStartPlace(it) }
+                if (generation != boardQueueGeneration) return@launch
+                if (episode != null && place != null) {
+                    placedStart = episode.id to place
+                    initialStatus = initialStatus.copy(position = place)
+                }
+            }
             // Track original queue size for shuffle playlist first feature
             originalQueueSize = initialStatus.items.size
             if (queue.preloadItem != null) {
@@ -2547,6 +2586,7 @@ class MusicService :
                     // hoc queue) and mint a duplicate row instead of reusing this one.
                     activeQueueBoardId = resumeBoardQueueId
                     settledBoardGeneration = generation
+                    logLoaded(sid, if (restoringQueue) "put_back" else "resumed", resumeBoardQueueId, initialStatus.title ?: queueTitle, initialStatus)
                     // Shuffle was turned on just now, while the row was detached: save it.
                     if (shuffle && savedShuffleOrder == null) syncActiveQueueToBoard()
                     applicationScope.launch(Dispatchers.IO) {
@@ -2579,6 +2619,7 @@ class MusicService :
                                 if (generation != boardQueueGeneration) return@withContext
                                 activeQueueBoardId = id
                                 settledBoardGeneration = generation
+                                logLoaded(sid, "started", id, initialStatus.title ?: queueTitle, initialStatus)
                                 playlistChecks.trySend(Unit)
                                 // Catch up on anything the player changed while the row was
                                 // being created (e.g. a radio queue's first extra page).
@@ -3070,6 +3111,7 @@ class MusicService :
         }
 
         insertAfterCurrent(items)
+        logJoined(null, "play_next", activeQueueBoardId, queueTitle, items.firstOrNull()?.mediaId, player.currentMediaItemIndex + 1, player.mediaItemCount, items.size)
     }
 
     /**
@@ -3179,6 +3221,7 @@ class MusicService :
         // Added songs go to the end of the shuffle order; what is already there keeps its order.
         appendToShuffleOrder(firstNewIndex)
         player.prepare()
+        logJoined(null, "add_to_queue", activeQueueBoardId, queueTitle, items.firstOrNull()?.mediaId, firstNewIndex, player.mediaItemCount, items.size)
     }
 
     fun toggleLibrary() {
@@ -3303,6 +3346,7 @@ class MusicService :
     private fun applyCachedAudioNormalizationNow() {
         if (isCrossfading) return
         val processor = playerNormalizationProcessors[player] ?: return
+        loudnessSet.forget(processor)
         try {
             val gain = cachedNormalizationGainMb
             if (cachedNormalizationMediaId == player.currentMediaItem?.mediaId &&
@@ -3341,6 +3385,7 @@ class MusicService :
             processor.setTargetGain(0)
             processor.enabled = false
         }
+        loudnessSet.put(processor, mediaId, loudnessDb, perceptualLoudnessDb)
 
         if (updateCache) {
             cachedNormalizationMediaId = mediaId
@@ -3357,6 +3402,20 @@ class MusicService :
         perceptualLoudnessDb: Double?,
         preserveCachedIfMissing: Boolean = false,
         askedAt: Long = SystemClock.elapsedRealtime(),
+    ) {
+        // The second opening of a start in the middle of a song: nothing to change, so no waiting.
+        if (loudnessSet.isSet(processor, mediaId, loudnessDb, perceptualLoudnessDb, keepIfUnknown = preserveCachedIfMissing)) return
+        setAudioNormalizationOnMain(processor, playerProvider, mediaId, loudnessDb, perceptualLoudnessDb, preserveCachedIfMissing, askedAt)
+    }
+
+    private fun setAudioNormalizationOnMain(
+        processor: VolumeNormalizationAudioProcessor,
+        playerProvider: () -> ExoPlayer?,
+        mediaId: String,
+        loudnessDb: Double?,
+        perceptualLoudnessDb: Double?,
+        preserveCachedIfMissing: Boolean,
+        askedAt: Long,
     ) = runBlocking(Dispatchers.Main.immediate) {
         AppLog.starts.step("main_wait", song = mediaId, at = askedAt, took = SystemClock.elapsedRealtime() - askedAt)
         val targetPlayer = playerProvider() ?: return@runBlocking
@@ -3430,6 +3489,7 @@ class MusicService :
                         cachedNormalizationGainMb = null
                         cachedNormalizationEnabled = false
                         playerNormalizationProcessors.values.forEach { it.enabled = false }
+                        loudnessSet.forgetAll()
                     }
                 }
             } catch (e: CancellationException) {
@@ -3437,6 +3497,7 @@ class MusicService :
             } catch (e: Exception) {
                 reportException(e)
                 playerNormalizationProcessors.values.forEach { it.enabled = false }
+                loudnessSet.forgetAll()
             }
         }
     }
@@ -3593,6 +3654,16 @@ class MusicService :
     /** True while the app itself moves an episode to its saved place. */
     private var puttingPlaceBack = false
 
+    /** Not a jump of his: saved as one, it would go to the other devices as the newest place. */
+    private inline fun putPlaceBack(seek: () -> Unit) {
+        puttingPlaceBack = true
+        try {
+            seek()
+        } finally {
+            puttingPlaceBack = false
+        }
+    }
+
     /**
      * Resumes an episode from the same merged position its listened marker shows: the furthest of
      * the locally saved position and YouTube's playbackProgress (remembered from the list it was
@@ -3603,49 +3674,82 @@ class MusicService :
         scope.launch(Dispatchers.IO + SilentHandler) {
             // Row 258: stored positions are feed time; an episode playing its ad-free upload seeks
             // to the matching point of the upload.
-            val swap = adFreeSource.decide(episodeId, downloaded = isDownloadedMedia(episodeId))
-            val savedPosition = database.getPlaybackPosition(episodeId)?.takeIf { it > 0 }
-            val dbDurationMs =
-                ((database.getDuration(episodeId) ?: 0) * 1000L).takeIf { it > 0 }
-                    ?: swap?.feedDurationMs?.takeIf { swap.translate && it > 0 }
-                    ?: 0L
-            val mark = EpisodeMarks.get(episodeId)
-            val youtubePercent =
-                EpisodeResumeHints.youtubePercent(episodeId)?.takeIf {
-                    it > 0 && !(mark?.state == EpisodeMarks.State.KEPT && EpisodeProgress.isPlayed(it))
-                }
-            if (savedPosition == null && youtubePercent == null) return@launch
+            val start = readEpisodeStart(episodeId)
+            if (!start.hasPlace) return@launch
             withContext(Dispatchers.Main) {
                 // YouTube gives a percentage, so it needs the length; list items from a show page
-                // carry none, so wait briefly for the player to learn it.
-                fun playerFeedDuration() = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { swap?.toFeed(it) ?: it }
-                var durationMs = dbDurationMs.takeIf { it > 0 } ?: playerFeedDuration()
-                var waited = 0
+                // carry none, so wait briefly for the stream or the player to tell it.
+                fun lengthNow() =
+                    player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { start.swap?.toFeed(it) ?: it }
+                        ?: streamLengths[episodeId]?.takeIf { start.swap == null }
+                var durationMs = start.lengthMs ?: lengthNow()
+                var waited = 0L
                 while (durationMs == null && waited < 10_000 && player.currentMediaItem?.mediaId == episodeId) {
-                    delay(200)
-                    waited += 200
-                    durationMs = playerFeedDuration()
+                    delay(EPISODE_LENGTH_POLL_MS)
+                    waited += EPISODE_LENGTH_POLL_MS
+                    durationMs = lengthNow()
                 }
                 if (player.currentMediaItem?.mediaId != episodeId) return@withContext
-                val target = EpisodeProgress.resumeAt(youtubePercent, savedPosition, durationMs, mark, EpisodeResumeHints.isOnYouTube(episodeId))
+                val target = start.placeIn(durationMs)
                 if (target == null) {
-                    Timber.tag(TAG).d("Episode $episodeId was played, or has no saved place (local=${savedPosition}ms, youtube=$youtubePercent%, mark=${mark?.state}); playing from the start")
+                    Timber.tag(TAG).d("Episode $episodeId was played, or has no saved place ($start); playing from the start")
                     return@withContext
                 }
-                val seekTo = swap?.toUpload(target) ?: target
-                // Not a jump of his: saved as one, it would go to the other devices as the newest place.
-                puttingPlaceBack = true
-                try {
-                    player.seekTo(seekTo)
-                } finally {
-                    puttingPlaceBack = false
-                }
-                Timber.tag(TAG).d(
-                    "Restored episode position: $episodeId to ${target}ms (local=${savedPosition}ms, youtube=$youtubePercent% of ${durationMs}ms)" +
-                        (swap?.let { " = ${seekTo}ms of ad-free upload ${it.videoId}" } ?: ""),
-                )
+                val seekTo = start.toPlayer(target)
+                // It was started there: a jump to the same place would open the audio again.
+                if (EpisodeStart.isAt(player.currentPosition, seekTo)) return@withContext
+                placedStart = episodeId to seekTo
+                putPlaceBack { player.seekTo(seekTo) }
+                Timber.tag(TAG).d("Restored episode position: $episodeId to ${target}ms of ${durationMs}ms, ${seekTo}ms in the player ($start)")
             }
         }
+    }
+
+    /** What is saved about where [episodeId] was left. Decides what audio it plays (row 258), which can take a lookup. */
+    private suspend fun readEpisodeStart(
+        episodeId: String,
+        listSeconds: Int? = null,
+    ): EpisodeStart =
+        withContext(Dispatchers.IO) {
+            val swap = adFreeSource.decide(episodeId, downloaded = isDownloadedMedia(episodeId))
+            EpisodeStart.of(
+                savedMs = database.getPlaybackPosition(episodeId),
+                storedSeconds = database.getDuration(episodeId),
+                youtubePercent = EpisodeResumeHints.youtubePercent(episodeId),
+                mark = EpisodeMarks.get(episodeId),
+                onYouTube = EpisodeResumeHints.isOnYouTube(episodeId),
+                swap = swap,
+                otherLengthMs = streamLengths[episodeId]?.takeIf { swap == null } ?: listSeconds?.let { it * 1000L },
+            )
+        }
+
+    /**
+     * Where the player is to start [episode], so that it opens the audio there instead of at the top
+     * and again at the saved place. Null for the top, and when it is not known soon enough: then
+     * [restoreEpisodePosition] moves it. The episode must be in the queue already (row 258's lookup
+     * reads it from there).
+     */
+    private suspend fun knownStartPlace(episode: com.metrolist.music.models.MediaMetadata): Long? {
+        if (castConnectionHandler?.isCasting?.value == true) return null
+        // Not cancelled by the wait running out: the decision it makes is used later all the same.
+        val reading = applicationScope.async { runCatching { readEpisodeStart(episode.id, episode.duration) }.getOrNull() }
+        val start = withTimeoutOrNull(EPISODE_PLACE_WAIT_MS) { reading.await() } ?: return null
+        return start.place?.let(start::toPlayer)
+    }
+
+    /** Lengths YouTube gave with the streams looked up in this run, by media id. */
+    private val streamLengths = ConcurrentHashMap<String, Long>()
+
+    /** The next playQueue() was given the episode's place, or it could not be read in time. Main thread. */
+    private var episodePlaceRead = false
+
+    /** The episode last started at its saved place, and that place in the player. Main thread. */
+    private var placedStart: Pair<String, Long>? = null
+
+    /** How far [mediaId] is past where it was started. */
+    private fun playedSinceStart(mediaId: String?): Long {
+        val from = placedStart?.takeIf { it.first == mediaId }?.second ?: 0L
+        return (player.currentPosition - from).takeIf { it >= 0 } ?: player.currentPosition
     }
 
     override fun onMediaItemTransition(
@@ -3954,7 +4058,7 @@ class MusicService :
         reason: Int,
     ) {
         if (AppLog.enabled) {
-            val why = playWhenReadyReason(reason)
+            val why = soundReason ?: playWhenReadyReason(reason)
             AppLog.event("play.changed", "on" to playWhenReady, "why" to why, "song" to player.currentMediaItem?.mediaId)
             if (!playWhenReady) AppLog.starts.paused(why)
         }
@@ -4007,7 +4111,7 @@ class MusicService :
         val shouldWatch =
             playbackState == Player.STATE_BUFFERING &&
                 player.playWhenReady &&
-                player.currentPosition < INITIAL_BUFFER_RECOVERY_POSITION_MS &&
+                playedSinceStart(mediaId) < INITIAL_BUFFER_RECOVERY_POSITION_MS &&
                 mediaId != null &&
                 initialBufferRecoveryAttemptedMediaId != mediaId
 
@@ -4023,7 +4127,7 @@ class MusicService :
                 delay(INITIAL_BUFFER_RECOVERY_DELAY_MS)
                 if (player.playbackState != Player.STATE_BUFFERING ||
                     !player.playWhenReady ||
-                    player.currentPosition >= INITIAL_BUFFER_RECOVERY_POSITION_MS ||
+                    playedSinceStart(mediaId) >= INITIAL_BUFFER_RECOVERY_POSITION_MS ||
                     player.currentMediaItem?.mediaId != mediaId
                 ) {
                     return@launch
@@ -4051,7 +4155,22 @@ class MusicService :
         events: Player.Events,
     ) {
         if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && player.isPlaying) {
-            AppLog.starts.playing(player.currentMediaItem?.mediaId)
+            AppLog.starts.playing(player.currentMediaItem?.mediaId, player.currentPosition)
+        }
+        if (AppLog.enabled) {
+            AppLog.stalls.changed(
+                state =
+                    when (player.playbackState) {
+                        Player.STATE_BUFFERING -> StallTracker.State.BUFFERING
+                        Player.STATE_READY -> StallTracker.State.READY
+                        Player.STATE_ENDED -> StallTracker.State.ENDED
+                        else -> StallTracker.State.IDLE
+                    },
+                playWhenReady = player.playWhenReady,
+                isPlaying = player.isPlaying,
+                song = player.currentMediaItem?.mediaId,
+                positionMs = player.currentPosition,
+            )
         }
         if (AppLog.controls.waiting) AppLog.controls.changed(PlayerMoment.of(player))
         if (events.containsAny(
@@ -5289,6 +5408,12 @@ class MusicService :
                 lookup = true,
                 client = nonNullPlayback.streamClient,
             )
+            // The publisher's own file has ads put in, so only the player knows its length.
+            if (nonNullPlayback.streamClient != InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT) {
+                (nonNullPlayback.format.approxDurationMs?.toLongOrNull() ?: nonNullPlayback.videoDetails?.lengthSeconds?.toLongOrNull()?.times(1000L))
+                    ?.takeIf { it > 0 }
+                    ?.let { streamLengths[mediaId] = it }
+            }
             run {
                 val format = nonNullPlayback.format
                 val loudnessDb = nonNullPlayback.audioConfig?.loudnessDb
@@ -5652,19 +5777,24 @@ class MusicService :
                 queueBoard.keepPlayed(listOf(episode.id))
                 if (generation != boardQueueGeneration || player.mediaItemCount == 0) return@launch
                 val existing = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episode.id }
-                val target =
-                    if (existing != null) {
-                        existing
-                    } else {
-                        val at = player.currentMediaItemIndex.coerceAtLeast(0)
-                        player.addMediaItem(at, episode.toMediaItem())
-                        // Row 194: one playlist change per main-thread turn.
-                        kotlinx.coroutines.yield()
-                        at
-                    }
-                if (generation != boardQueueGeneration || target >= player.mediaItemCount) return@launch
+                if (existing == null) {
+                    player.addMediaItem(player.currentMediaItemIndex.coerceAtLeast(0), episode.toMediaItem())
+                    // Row 194: one playlist change per main-thread turn.
+                    kotlinx.coroutines.yield()
+                }
+                val place = if (player.currentMediaItem?.mediaId == episode.id) null else knownStartPlace(episode)
+                if (generation != boardQueueGeneration) return@launch
+                val target = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == episode.id } ?: return@launch
                 Timber.tag(TAG).d("Podcasts queue: playing ${episode.id} at $target (${if (existing != null) "already queued" else "added"})")
-                if (target != player.currentMediaItemIndex) player.seekTo(target, 0L)
+                logJoined(sid, if (existing != null) "already_there" else "added", PodcastQueue.ID, queueTitle, episode.id, target, player.mediaItemCount)
+                if (target != player.currentMediaItemIndex) {
+                    if (place != null) {
+                        placedStart = episode.id to place
+                        putPlaceBack { player.seekTo(target, place) }
+                    } else {
+                        player.seekTo(target, 0L)
+                    }
+                }
                 if (player.playbackState == STATE_IDLE) player.prepare()
                 player.playWhenReady = playWhenReady
                 logStartReady(sid, episode.id, player.isPlaying)
@@ -5673,23 +5803,62 @@ class MusicService :
         }
         scope.launch(SilentHandler + AppLog.starts.carry(sid)) {
             queueBoard.keepPlayed(listOf(episode.id))
+            val wasThere = AppLog.enabled && runCatching { episode.id in queueBoard.songIds(PodcastQueue.ID) }.getOrDefault(false)
             val (songs, index) =
                 runCatching { queueBoard.putInPodcastQueue(episode, getString(R.string.podcasts_queue_title)) }
                     .onFailure { Timber.tag(TAG).e(it, "Failed to put episode in the Podcasts queue") }
                     .getOrNull() ?: return@launch
             if (generation != boardQueueGeneration || songs.isEmpty()) return@launch
+            val title = queueBoard.queueFlow(PodcastQueue.ID).first()?.title
+            val place = knownStartPlace(episode)
+            if (generation != boardQueueGeneration) return@launch
+            logJoined(sid, if (wasThere) "already_there" else "added", PodcastQueue.ID, title, episode.id, index, songs.size)
+            if (place != null) placedStart = episode.id to place
+            episodePlaceRead = true
             Timber.tag(TAG).d("Podcasts queue: loading it at ${episode.id} ($index of ${songs.size})")
             playQueue(
                 ListQueue(
-                    title = queueBoard.queueFlow(PodcastQueue.ID).first()?.title,
+                    title = title,
                     items = songs.map { it.toMediaItem() },
                     startIndex = index,
+                    position = place ?: 0L,
                     sourceKey = PodcastQueue.SOURCE_KEY,
                 ),
                 playWhenReady = playWhenReady,
                 resumeBoardQueueId = PodcastQueue.ID,
             )
         }
+    }
+
+    /** The log: [song] went into [queue] (its id, or null for one not saved), at [at] of [songs]. */
+    private fun logJoined(sid: Int?, how: String, queue: String?, name: String?, song: String?, at: Int, songs: Int, added: Int? = null) {
+        AppLog.event(
+            "queue.joined",
+            "sid" to sid,
+            "how" to how,
+            "queue" to queue,
+            "name" to name,
+            "song" to song,
+            "added" to added,
+            "at" to at,
+            "songs" to songs,
+        )
+    }
+
+    /** The log: the queue the player now has, and where in it. */
+    private fun logLoaded(sid: Int?, how: String, queue: String, name: String?, status: Queue.Status) {
+        val at = status.mediaItemIndex.coerceAtLeast(0)
+        AppLog.event(
+            "queue.loaded",
+            "sid" to sid,
+            "how" to how,
+            "queue" to queue,
+            "name" to name,
+            "song" to status.items.getOrNull(at)?.mediaId,
+            "at" to at,
+            "songs" to status.items.size,
+            "from_ms" to status.position,
+        )
     }
 
     // The newest single-song start; an older one still loading its song gives way to it.
@@ -5780,6 +5949,7 @@ class MusicService :
             if (saved != null) {
                 Timber.tag(TAG).d("Single songs: playing ${song.id}, ${saved.songs.size - 1} song(s) after it")
                 queueTitle = saved.title
+                logJoined(sid, "added", SingleSongs.ID, saved.title, song.id, 0, saved.songs.size)
                 val after = saved.songs.drop(1)
                 if (after.isNotEmpty()) {
                     player.addMediaItems(1, after.map { it.toMediaItem() })
@@ -7456,6 +7626,10 @@ class MusicService :
         newPosition: Player.PositionInfo,
         reason: Int,
     ) {
+        // The next song following on and skipped silence are the only moves nobody asked for.
+        if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && reason != Player.DISCONTINUITY_REASON_SILENCE_SKIP) {
+            AppLog.stalls.jumped()
+        }
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
             scheduleCrossfade()
         }
@@ -7695,7 +7869,7 @@ class MusicService :
 
     private fun releaseExoPlayer(player: ExoPlayer) {
         historyReporters.remove(player)?.close()
-        playerNormalizationProcessors.remove(player)
+        playerNormalizationProcessors.remove(player)?.let(loudnessSet::forget)
         playerSilenceProcessors.remove(player)
         playerEqualizerProcessors.remove(player)?.let(equalizerService::removeAudioProcessor)
         player.release()
@@ -7734,6 +7908,10 @@ class MusicService :
         const val MAX_RETRY_COUNT = 10
 
         private const val INITIAL_BUFFER_RECOVERY_DELAY_MS = 15_000L
+
+        /** How long a start waits to learn an episode's saved place before going ahead without it. */
+        private const val EPISODE_PLACE_WAIT_MS = 500L
+        private const val EPISODE_LENGTH_POLL_MS = 50L
         /** "Mark watched" tells YouTube this long after, so Undo (shown for less) can still stop it. */
         private const val MARK_WATCHED_UNDO_MS = 15_000L
         private const val INITIAL_BUFFER_RECOVERY_POSITION_MS = 5_000L

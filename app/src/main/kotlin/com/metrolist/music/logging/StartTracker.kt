@@ -240,10 +240,10 @@ class StartTracker internal constructor(
         )
     }
 
-    /** The player started to be heard. */
+    /** The player started to be heard, [positionMs] into the song. */
     @Synchronized
-    fun playing(song: String?) {
-        latest?.takeIf { !it.ended && it.ready }?.let { played(it, song, already = false) }
+    fun playing(song: String?, positionMs: Long? = null) {
+        latest?.takeIf { !it.ended && it.ready }?.let { played(it, song, already = false, positionMs) }
     }
 
     /** The player was paused, by someone or by a failure. */
@@ -271,7 +271,7 @@ class StartTracker internal constructor(
 
     private fun since(start: Start): Long = clock() - start.at
 
-    private fun played(start: Start, song: String?, already: Boolean) {
+    private fun played(start: Start, song: String?, already: Boolean, positionMs: Long? = null) {
         start.ended = true
         log(
             "start.playing",
@@ -279,6 +279,7 @@ class StartTracker internal constructor(
                 "sid" to start.sid,
                 "song" to song,
                 "total_ms" to since(start),
+                "from_ms" to positionMs,
                 "already" to already.takeIf { it },
                 "after_error" to start.error,
             ),
