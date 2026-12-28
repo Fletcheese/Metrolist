@@ -263,7 +263,7 @@
     <string name="enable_scrobbling">Scrobbling চালু করুন</string>
     <string name="lastfm_now_playing">Now Playing স্ট্যাটাস পাঠান</string>
     <string name="last_fm_send_likes">পছন্দ ও অপছন্দ সিঙ্ক করুন</string>
-    <string name="last_fm_send_likes_description">মেট্রোলিস্টে যখন আপনি কোনো গান লাইক বা আনলাইক করেন, তখন Last.fmএ সেই গানগুলো পছন্দ বা অপছন্দ করুন</string>
+    <string name="last_fm_send_likes_description">FletchTunesে যখন আপনি কোনো গান লাইক বা আনলাইক করেন, তখন Last.fmএ সেই গানগুলো পছন্দ বা অপছন্দ করুন</string>
     <string name="logging_in">লগইন করা হচ্ছে…</string>
     <string name="hide_video_songs">ভিডিও গান লুকান</string>
     <string name="hide_youtube_shorts">ইউটিউব শর্টস লুকান</string>
@@ -320,12 +320,12 @@
     <string name="view_channel">চ্যানেল দেখুন</string>
     <string name="album_art">অ্যালবাম চিত্র</string>
     <string name="no_song_playing">কোনো গান বাজছে না</string>
-    <string name="tap_to_open">মেট্রোলিস্ট খুলতে ট্যাপ করুন</string>
+    <string name="tap_to_open">FletchTunes খুলতে ট্যাপ করুন</string>
     <string name="previous">পূর্ববর্তী</string>
     <string name="next">পরবর্তী</string>
     <string name="like">লাইক</string>
     <string name="not_playing">কোনো গান বাজছে না</string>
-    <string name="tap_to_play">মেট্রোলিস্ট খুলতে ট্যাপ করুন</string>
+    <string name="tap_to_play">FletchTunes খুলতে ট্যাপ করুন</string>
     <string name="widget_description">প্লেব্যাক নিয়ন্ত্রণ সহ মিউজিক প্লেয়ার উইজেট</string>
     <string name="turntable_widget_description">প্লে এবং লাইক কন্ট্রোল সহ বৃত্তাকার মিউজিক উইজেট</string>
     <string name="widget_music_player">মিউজিক প্লেয়ার</string>
@@ -483,7 +483,6 @@
     <string name="credits_view_repo">রিপোজিটোরি দেখুন</string>
     <string name="buy_mo_a_coffee">আমাকে এক কাপ কফি কিনে দাও!</string>
     <string name="community_and_info">কমিউনিটি ও তথ্য</string>
-    <string name="metrolist">মেট্রোলিস্ট</string>
     <string name="wanna_play_favorite_song">তাদের প্রিয় গানটি বাজাতে চান?</string>
     <string name="yeah">হ্যাঁ!</string>
     <string name="stands_with_palestine">এই প্রকল্পটি ফিলিস্তিনের পাশে আছে 🇵🇸</string>
@@ -654,10 +653,10 @@
     <string name="wrapped_total_artists_subtitle">অনন্য শিল্পী!</string>
     <string name="wrapped_total_songs_title">আপনি শুনেছেন</string>
     <string name="wrapped_total_songs_subtitle">অনন্য গান!</string>
-    <string name="wrapped_intro_title">মেট্রোলিস্ট</string>
+    <string name="wrapped_intro_title">FletchTunes</string>
     <string name="wrapped_intro_subtitle">এই সারা বছর ধরে আপনি কী শুনে আসছেন, তা দেখার সময় হয়েছে…</string>
     <string name="wrapped_intro_button">চলুন যাই!</string>
-    <string name="wrapped_logo_content_description">মেট্রোলিস্ট লোগো</string>
+    <string name="wrapped_logo_content_description">FletchTunes লোগো</string>
     <string name="wrapped_year">২০২৫</string>
     <string name="wrapped_ready_title">আপনার মোড়কটি প্রস্তুত!</string>
     <string name="wrapped_ready_subtitle">এই বছর জুড়ে আপনার ভালো লাগা জিনিসগুলো দেখার সময় এসেছে…</string>
@@ -701,7 +700,7 @@
     <string name="crash_description">একটি অপ্রত্যাশিত ত্রুটি ঘটেছে। সমস্যাটি সমাধানে আমাদের সাহায্য করার জন্য অনুগ্রহ করে ক্র্যাশ রিপোর্টটি শেয়ার করুন</string>
     <string name="crash_share_logs">লগ শেয়ার করুন</string>
     <string name="crash_share_title">ক্র্যাশ রিপোর্ট শেয়ার করুন</string>
-    <string name="crash_report_subject">মেট্রোলিস্ট ক্র্যাশ রিপোর্ট</string>
+    <string name="crash_report_subject">FletchTunes ক্র্যাশ রিপোর্ট</string>
     <string name="crash_close">বন্ধ করুন</string>
     <string name="crash_no_log">কোনো ক্র্যাশ লগ উপলব্ধ নেই</string>
     <string name="palette_dynamic">ডাইনামিক</string>
@@ -745,7 +744,7 @@
     <string name="clear_recognition_history_confirm">আপনি কি সমস্ত শনাক্তকরণ ইতিহাস মুছে ফেলতে নিশ্চিত?</string>
     <string name="delete_from_history">ইতিহাস থেকে মুছে ফেলুন</string>
     <string name="re_listen">আবার শুনুন</string>
-    <string name="play_on_app">মেট্রোলিস্টে বাজান</string>
+    <string name="play_on_app">FletchTunesে বাজান</string>
     <string name="qs_tile_music_recognizer">সঙ্গীত শনাক্তকরণ করুন</string>
     <string name="recognition_notification_channel_name">সঙ্গীত শনাক্তকরণ</string>
     <string name="recognition_notification_channel_desc">কুইক সেটিংস থেকে গান শনাক্ত করার সময় একটি নোটিফিকেশন দেখান</string>
@@ -753,7 +752,7 @@
     <string name="recognition_notification_processing">শনাক্ত করা হচ্ছে…</string>
     <string name="recognition_notification_no_match">কোনো মিল খুঁজে পাওয়া যায়নি</string>
     <string name="recognition_notification_failed">শনাক্তকরণ ব্যর্থ হয়েছে</string>
-    <string name="listen_on_metrolist">মেট্রোলিস্টে শুনুন</string>
+    <string name="listen_on_metrolist">FletchTunesে শুনুন</string>
     <string name="map_csv_columns">CSV কলামগুলি ম্যাপ করুন</string>
     <string name="first_row_is_header">প্রথম সারিটি হেডার</string>
     <string name="artist_name_column">শিল্পীর নামের কলাম</string>

@@ -182,10 +182,10 @@
     <string name="wrapped_total_artists_subtitle">artistas únicos</string>
     <string name="wrapped_total_songs_title">Tu ouviste a</string>
     <string name="wrapped_total_songs_subtitle">músicas únicas!</string>
-    <string name="wrapped_intro_title">METROLIST</string>
+    <string name="wrapped_intro_title">FLETCHTUNES</string>
     <string name="wrapped_intro_subtitle">está na hora de ver o que andaste a ouvir</string>
     <string name="wrapped_intro_button">vamos lá!</string>
-    <string name="wrapped_logo_content_description">Logo do Metrolist</string>
+    <string name="wrapped_logo_content_description">Logo do FletchTunes</string>
     <string name="wrapped_year">2025</string>
     <string name="wrapped_ready_title">O TEU WRAPPED ESTÁ PRONTO!</string>
     <string name="wrapped_ready_subtitle">Está na hora de ver o que amaste este ano.</string>
@@ -214,7 +214,7 @@
     <string name="enable_scrobbling">Habilitar \"scrobbling\"</string>
     <string name="lastfm_now_playing">Enviar informação sobre a música atual</string>
     <string name="last_fm_send_likes">Sincronizar Gostos/Não Gostos</string>
-    <string name="last_fm_send_likes_description">Sincronizar com o Last.fm musicas curtidas ou Não curtidas quando o fazes no Metrolist</string>
+    <string name="last_fm_send_likes_description">Sincronizar com o Last.fm musicas curtidas ou Não curtidas quando o fazes no FletchTunes</string>
     <string name="logging_in">A iniciar sessão…</string>
     <string name="scrobbling_configuration">Configuração do \"Scrobbling\"</string>
     <string name="scrobble_min_track_duration">\"Scrobblar\" músicas com duração superior a (segundos)</string>
@@ -286,7 +286,7 @@
     <string name="error_playback_failed">Erro na reprodução</string>
     <string name="album_art">Arte do álbum</string>
     <string name="no_song_playing">Sem música a tocar</string>
-    <string name="tap_to_open">Toca para abrir o Metrolist</string>
+    <string name="tap_to_open">Toca para abrir o FletchTunes</string>
     <string name="previous">Retroceder</string>
     <string name="play_pause">Reproduzir/Pausar</string>
     <string name="next">Próximo</string>
@@ -458,7 +458,7 @@
     <string name="error_podcast_unsubscribe">Falha a remover subscrição do podcast</string>
     <string name="view_channel">Ver canal</string>
     <string name="not_playing">Sem música a tocar</string>
-    <string name="tap_to_play">Toca para abrir o Metrolist</string>
+    <string name="tap_to_play">Toca para abrir o FletchTunes</string>
     <string name="widget_music_player">Reprodutor de Música</string>
     <string name="widget_recognizer_name">Reconhecedor de Música</string>
     <string name="widget_recognizer_description">Identica músicas tocando ao teu redor diretamente do teu ecrã inicial</string>
@@ -631,7 +631,7 @@
     <string name="crash_description">Um erro desconhecido ocorreu. Por favor partilhe o relatório de erro com a equipa de desenvolvedores para nós ajudar a corrigir-lo</string>
     <string name="crash_share_logs">Partilhar Relatórios</string>
     <string name="crash_share_title">Partilhar relatórios de paragens inesperadas</string>
-    <string name="crash_report_subject">Relatório de paragem inesperada do Metrolist</string>
+    <string name="crash_report_subject">Relatório de paragem inesperada do FletchTunes</string>
     <string name="crash_close">Fechar</string>
     <string name="crash_no_log">Relatório de paragem inesperada não está disponível</string>
     <string name="palette_dynamic">Nomes das paletes de temas</string>
@@ -677,7 +677,7 @@
     <string name="clear_recognition_history_confirm">Tens a certeza que queres limpar o histórico de reconhecimento</string>
     <string name="delete_from_history">Eliminar do histórico</string>
     <string name="re_listen">Ouvir novamente</string>
-    <string name="play_on_app">Reproduzir no Metrolist</string>
+    <string name="play_on_app">Reproduzir no FletchTunes</string>
     <string name="qs_tile_music_recognizer">Reconhecer música</string>
     <string name="recognition_notification_channel_name">Reconhecimento de música</string>
     <string name="recognition_notification_channel_desc">Mostra uma notificação enquanto a indetificar uma música dentro das definições rápidas</string>
@@ -685,7 +685,7 @@
     <string name="recognition_notification_processing">A identificar…</string>
     <string name="recognition_notification_no_match">A música não foi encontrada...</string>
     <string name="recognition_notification_failed">Reconhecimento falhou</string>
-    <string name="listen_on_metrolist">Ouvir no Metrolist</string>
+    <string name="listen_on_metrolist">Ouvir no FletchTunes</string>
     <string name="map_csv_columns">Mapear colunas de CSV</string>
     <string name="first_row_is_header">Primeiro linha como cabeçalho</string>
     <string name="artist_name_column">Coluna do nome de artista</string>
@@ -697,7 +697,7 @@
     <string name="recently_converted">Convertido recentemente</string>
     <string name="column_label">Coluna %d</string>
     <string name="discord_connect_description">Inicia sessão no Discord para partilhar a tua reprodução atual</string>
-    <string name="discord_information_warning">O Metrolist utiliza as APIs públicas OAuth2 e Gateway do Discord para partilhar o que está a ouvir. A autorização ocorre através de uma sessão local do browser que termina automaticamente após a captura do código — nada é enviado para servidores de terceiros. O seu token é armazenado neste dispositivo em preferências encriptadas e nunca é partilhado. O Metrolist liga-se diretamente a wss://gateway.discord.gg para publicar a sua atividade e solicita apenas o âmbito mínimo necessário (sdk.social_layer_presence).</string>
+    <string name="discord_information_warning">O FletchTunes utiliza as APIs públicas OAuth2 e Gateway do Discord para partilhar o que está a ouvir. A autorização ocorre através de uma sessão local do browser que termina automaticamente após a captura do código — nada é enviado para servidores de terceiros. O seu token é armazenado neste dispositivo em preferências encriptadas e nunca é partilhado. O FletchTunes liga-se diretamente a wss://gateway.discord.gg para publicar a sua atividade e solicita apenas o âmbito mínimo necessário (sdk.social_layer_presence).</string>
     <string name="discord_status_connected">Conectado</string>
     <string name="discord_status_authorizing">A autorizar…</string>
     <string name="discord_status_authorized">Autorizado</string>
@@ -760,7 +760,6 @@
     <string name="credits_view_repo">Ver repositório</string>
     <string name="buy_mo_a_coffee">\"Buy me a coffee!\" (Doações pequenas)</string>
     <string name="community_and_info">Comunidade e informação</string>
-    <string name="metrolist">Metrolist</string>
     <string name="wanna_play_favorite_song">Queres reproduzir a música favorita dele(ela)</string>
     <string name="yeah">Sim!</string>
     <string name="stands_with_palestine">Este projeto suporta moralmente a Palestina 🇵🇸</string>

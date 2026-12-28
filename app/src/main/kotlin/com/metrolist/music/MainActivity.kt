@@ -512,9 +512,7 @@ class MainActivity : FragmentActivity() {
         downloadUtil: DownloadUtil,
         syncUtils: SyncUtils,
     ) {
-        // Default off: upstream v14.0.0 replaces the app with a KMP rewrite the fork hasn't
-        // ported to, so the update nag offers something not worth taking. Manual check in
-        // Settings > Updater still works.
+        // Never run in FletchTunes (UPDATER_AVAILABLE is false): the updates are Metrolist's own releases.
         val checkForUpdates by rememberPreference(CheckForUpdatesKey, defaultValue = false)
         var availableUpdate by remember { mutableStateOf<AvailableUpdate?>(null) }
 
