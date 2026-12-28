@@ -4762,7 +4762,8 @@ class MusicService :
 
                 // Force re-prepare from position 0 to avoid range issues
                 val currentIndex = player.currentMediaItemIndex
-                player.seekTo(currentIndex, 0)
+                // Not a move the user made, so a paused song keeps its saved place.
+                putPlaceBack { player.seekTo(currentIndex, 0) }
                 player.prepare()
 
                 Timber.tag(TAG).d("Retrying playback for $mediaId after 416 error (from position 0)")
