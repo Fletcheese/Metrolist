@@ -88,8 +88,9 @@ class NewReleaseChecker(
                         }
                     val sameAs = foundUnderAnotherId(artist, listed, read.lists)
                     val before = store.load().releases
+                    val photo = result.getOrThrow().artist.thumbnail
                     store.update(save = false) {
-                        it.checked(artist, listed, clock(), sameAs, read.lists, read.withMore, read.leftOut, singles())
+                        it.checked(artist, listed, clock(), sameAs, read.lists, read.withMore, read.leftOut, singles(), photo)
                     }
                     checked++
                     failedInARow = 0

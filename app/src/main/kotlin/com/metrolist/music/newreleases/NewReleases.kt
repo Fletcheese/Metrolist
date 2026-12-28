@@ -169,8 +169,9 @@ class NewReleases
                 database.alertAlbumArtists().distinctUntilChanged(),
                 countedPlaylist(),
                 albumStore.state.filterNotNull().distinctUntilChanged(),
-            ) { rows, albumArtists, counted, lists ->
-                AlertLibrary(rows, counted.name, counted.songs, albumArtists, counted.albumTracks, counted.albums).with(lists)
+                store.state.filterNotNull().map { it.photos }.distinctUntilChanged(),
+            ) { rows, albumArtists, counted, lists, photos ->
+                AlertLibrary(rows, counted.name, counted.songs, albumArtists, counted.albumTracks, counted.albums).with(lists).withPhotos(photos)
             }
 
         private class Counted(

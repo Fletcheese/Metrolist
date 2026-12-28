@@ -112,6 +112,8 @@ data class NewReleaseState(
     val releases: List<FoundRelease> = emptyList(),
     /** Full lists read in this round because it was their turn. */
     val fullListsRead: Int = 0,
+    /** Artist id -> photo, from the page the check read. Many artists in the library have none. */
+    val photos: Map<String, String> = emptyMap(),
 ) {
     /** Opens a new round if the last one started a day ago. A clock set back does not hold it up. */
     fun withRound(now: Long, force: Boolean = false): NewReleaseState =
@@ -198,6 +200,7 @@ data class NewReleaseState(
         withMore: Set<String> = emptySet(),
         leftOut: Map<String, LeftOut> = emptyMap(),
         singles: Boolean = true,
+        photo: String? = null,
     ): NewReleaseState {
         val found = releases.associateByTo(LinkedHashMap()) { it.id }
         newIn(artist.id, listed, full).forEach { release ->
@@ -245,6 +248,7 @@ data class NewReleaseState(
         return copy(
             artists = artists + (artist.id to ArtistRecord(checkedAt = now, triedAt = now, known = known, unsent = true)),
             releases = newest(found.values),
+            photos = if (photo.isNullOrBlank()) photos else photos + (artist.id to photo),
             stops = 0,
             retryAt = 0,
         )

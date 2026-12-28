@@ -5,8 +5,10 @@
 
 package com.metrolist.music.ui.screens.library
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -238,6 +241,29 @@ private fun NewReleasesRow(onClick: () -> Unit) {
     }
 }
 
+/** The photo, over an icon that stays where there is none or it cannot be loaded. */
+@Composable
+private fun ArtistPhoto(url: String?) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(ListThumbnailSize).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.artist),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (url != null) {
+            AsyncImage(
+                model = url.resize(144, 144),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
 @Composable
 private fun ArtistAlertRow(
     alert: ArtistAlert,
@@ -253,11 +279,7 @@ private fun ArtistAlertRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
     ) {
-        AsyncImage(
-            model = alert.artist.thumbnailUrl?.resize(144, 144),
-            contentDescription = null,
-            modifier = Modifier.size(ListThumbnailSize).clip(CircleShape),
-        )
+        ArtistPhoto(alert.artist.thumbnailUrl)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(
                 text = ArtistNameAliases.resolve(alert.id, alert.artist.name),

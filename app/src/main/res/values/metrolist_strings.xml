@@ -1201,7 +1201,8 @@
     <string name="release_songs_fewer">Fewer</string>
     <string name="release_songs_more">More</string>
     <string name="release_singles">Include singles</string>
-    <string name="release_singles_desc">Off: alerts for albums and EPs only. Singles are still listed</string>
+    <string name="release_singles_on">On: alerts for singles as well as albums and EPs</string>
+    <string name="release_singles_off">Off: alerts for albums and EPs only. Singles are still listed</string>
     <string name="new_releases_left_out_reissue">left out: reissue</string>
     <string name="new_releases_left_out_live">left out: live recording</string>
     <string name="new_releases_left_out_reupload">left out: an old song put up again</string>

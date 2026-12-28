@@ -147,7 +147,7 @@ data class AlertArtists(val playlist: String?, val artists: List<ArtistAlert>) {
                     AlertArtistRow(
                         id,
                         list.names.getValue(id),
-                        artist?.thumbnail,
+                        library.photos[id],
                         followed = false,
                         isLocal = false,
                         isPodcastChannel = artist?.podcast == true,
@@ -158,7 +158,7 @@ data class AlertArtists(val playlist: String?, val artists: List<ArtistAlert>) {
                 rows.values.map { row ->
                     val shared = list.artists[row.id]
                     ArtistAlert(
-                        if (shared?.followed == true && !row.followed) row.copy(followed = true) else row,
+                        row.copy(followed = row.followed || shared?.followed == true, thumbnailUrl = row.thumbnailUrl ?: shared?.thumbnail),
                         maxOf(counts[row.id] ?: 0, shared?.songs ?: 0),
                         list.choices[row.id] ?: Choice.AUTO,
                         list.minSongs,
@@ -179,6 +179,8 @@ data class AlertLibrary(
     val albumTracks: List<AlbumTrack> = emptyList(),
     /** Albums that two or more songs of the playlist are from. */
     val albumsInPlaylist: List<String> = emptyList(),
+    /** Photos the release check came across, by artist. */
+    val photos: Map<String, String> = emptyMap(),
 ) {
     val songCounts: Map<String, Int> by lazy { songs.groupBy { it.artistId }.mapValues { (_, songs) -> distinctSongs(songs) } }
 
@@ -204,6 +206,10 @@ data class AlertLibrary(
         val settled = albumArtists.filter { it.liked || isComplete(it) }.mapTo(HashSet()) { it.albumId }
         albumsInPlaylist.filter { it !in settled && ReleaseListSync.ID.matches(it) }
     }
+
+    /** With the check's [photos] for the artists that have none. They go to the other devices in the [report]. */
+    fun withPhotos(photos: Map<String, String>): AlertLibrary =
+        copy(rows = rows.map { if (it.thumbnailUrl == null) it.copy(thumbnailUrl = photos[it.id]) else it }, photos = photos)
 
     /** With the track lists read for it where the library has none. */
     fun with(lists: AlbumLists): AlertLibrary {

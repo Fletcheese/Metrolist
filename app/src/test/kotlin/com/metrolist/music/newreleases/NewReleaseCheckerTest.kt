@@ -133,6 +133,24 @@ class NewReleaseCheckerTest {
     }
 
     @Test
+    fun `the photo on the page is kept, without a request of its own, and outlasts a page without one`() {
+        var photo: String? = "https://example.com/1"
+        val fetch: suspend (String) -> Result<ArtistPage> = { id ->
+            val page = page(id)
+            Result.success(if (id == "UC1") page.copy(artist = page.artist.copy(thumbnail = photo)) else page)
+        }
+        artists.forEach { albums[it.id] = listOf("${it.id}-old" to "Old ${it.id}") }
+        run(fetch = fetch)
+        assertEquals(mapOf("UC1" to "https://example.com/1"), state().photos)
+        assertEquals(listOf("UC1", "UC2", "UC3"), asked.sorted())
+        assertEquals("only the pauses between the three pages", 2, pauses)
+        now += day
+        photo = null
+        run(fetch = fetch)
+        assertEquals(mapOf("UC1" to "https://example.com/1"), state().photos)
+    }
+
+    @Test
     fun `everything new comes in one notification, once, also after a restart`() {
         baseline()
         assertTrue("the first round is silent", notifications.isEmpty())

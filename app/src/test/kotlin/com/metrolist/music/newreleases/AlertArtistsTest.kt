@@ -6,6 +6,7 @@
 package com.metrolist.music.newreleases
 
 import com.metrolist.music.R
+import com.metrolist.music.ui.screens.library.singlesCaption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -152,6 +153,26 @@ class AlertArtistsTest {
         // And one whose library is behind.
         val behind = of(listOf(row("UCa")), songs("UCa", 1), shared)
         assertEquals("You follow them. 7 songs in Songs I like.", behind["UCa"]!!.text())
+    }
+
+    @Test
+    fun `an artist without a photo gets the check's or another device's, and it is passed on`() {
+        val rows = listOf(row("UCa"), row("UCb"), row("UCc").copy(thumbnailUrl = "own"), row("UCd"))
+        val library = AlertLibrary(rows, PLAYLIST, songs("UCa", 3)).withPhotos(mapOf("UCa" to "checked", "UCc" to "checked", "UCe" to "checked"))
+        val shared =
+            ReleaseList(
+                cursor = 5,
+                artists = listOf(ListArtist("UCb", "B", "shared"), ListArtist("UCe", "E"), ListArtist("UCf", "F", "shared")).associateBy { it.id },
+            )
+        val photos = AlertArtists.of(library, shared).artists.associate { it.id to it.artist.thumbnailUrl }
+        assertEquals(mapOf("UCa" to "checked", "UCb" to "shared", "UCc" to "own", "UCd" to null, "UCe" to "checked", "UCf" to "shared"), photos)
+        assertEquals(listOf("checked"), library.report().artists.map { it.thumbnail })
+    }
+
+    @Test
+    fun `the line under Include singles says what the switch says`() {
+        assertTrue(EnglishTexts.string(singlesCaption(true)).startsWith("On: "))
+        assertTrue(EnglishTexts.string(singlesCaption(false)).startsWith("Off: "))
     }
 
     @Test

@@ -195,6 +195,8 @@ fun SongsNeededRow(
     }
 }
 
+internal fun singlesCaption(on: Boolean): Int = if (on) R.string.release_singles_on else R.string.release_singles_off
+
 /** Whether singles alert as well as albums and EPs, for all devices. */
 @Composable
 fun IncludeSinglesRow(
@@ -208,7 +210,7 @@ fun IncludeSinglesRow(
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.release_singles), style = MaterialTheme.typography.bodyLarge)
             Text(
-                stringResource(R.string.release_singles_desc),
+                stringResource(singlesCaption(on)),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary,
             )
