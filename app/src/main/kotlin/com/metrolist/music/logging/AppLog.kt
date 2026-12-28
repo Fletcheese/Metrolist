@@ -120,7 +120,7 @@ object AppLog {
         val exits =
             context.getSystemService(ActivityManager::class.java)
                 .getHistoricalProcessExitReasons(null, 0, MAX_EXITS)
-                .filter { it.timestamp > seen }
+                .filter { it.timestamp > seen && isOwnProcess(it.processName) }
                 .sortedBy { it.timestamp }
         for (exit in exits) {
             event(
@@ -136,6 +136,9 @@ object AppLog {
         }
         exits.lastOrNull()?.let { seenFile.writeText(it.timestamp.toString()) }
     }
+
+    /** False for the web view's helpers, which Android starts and stops as it likes. */
+    internal fun isOwnProcess(name: String?): Boolean = name == null || "sandboxed_process" !in name && "webview" !in name
 
     private fun exitReason(reason: Int): String =
         when (reason) {

@@ -14,8 +14,9 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 
 /**
- * Tells [starts] when a song's file is read and from which byte. A start in the middle of a song
- * reads its beginning first and then jumps, so there are two. The times are the player's own, taken
+ * Tells [starts] when a song's file is read. A start in the middle of a song reads its beginning
+ * first and then jumps, so there are two; [Opening] has the byte each begins at, which the player only
+ * settles after this. The times are the player's own, taken
  * before the main thread hears of it.
  */
 class StartLoads(private val starts: StartTracker) : AnalyticsListener {
@@ -26,7 +27,7 @@ class StartLoads(private val starts: StartTracker) : AnalyticsListener {
         retryCount: Int,
     ) {
         val song = loadEventInfo.dataSpec.key ?: return
-        starts.step("load", song = song, at = loadEventInfo.elapsedRealtimeMs, more = listOf("byte" to loadEventInfo.dataSpec.position))
+        starts.step("load", song = song, at = loadEventInfo.elapsedRealtimeMs)
     }
 
     override fun onLoadCompleted(

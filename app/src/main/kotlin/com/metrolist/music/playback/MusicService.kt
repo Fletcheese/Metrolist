@@ -202,6 +202,8 @@ import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.extensions.toPersistQueue
 import com.metrolist.music.extensions.toQueue
 import com.metrolist.music.logging.AppLog
+import com.metrolist.music.logging.Opening
+import com.metrolist.music.logging.errorKinds
 import com.metrolist.music.playback.queue.EPISODE_PLACE_MIN_MS
 import com.metrolist.music.playback.queue.placeLeft
 import com.metrolist.music.playback.queue.placeToKeep
@@ -959,7 +961,7 @@ class MusicService :
         object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 super.onAudioDevicesAdded(addedDevices)
-                AppLog.event("audio.added", "outputs" to audioOutputs(addedDevices))
+                audioOutputs(addedDevices).let { if (it.isNotEmpty()) AppLog.event("audio.added", "outputs" to it) }
                 val hasBluetooth =
                     addedDevices?.any {
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
@@ -4502,10 +4504,18 @@ class MusicService :
         // count out from under this failure.
         retryResetJob?.cancel()
 
-        if (mediaId != null && handleAdFreeUploadError(mediaId, error)) return
+        // What is done about it, for the log. `try` counts the attempts already made for this song.
+        fun recovering(how: String) =
+            AppLog.event("play.recovery", "song" to mediaId, "how" to how, "try" to mediaId?.let { currentMediaIdRetryCount[it] }, "error" to errorKinds(error))
+
+        if (mediaId != null && handleAdFreeUploadError(mediaId, error)) {
+            recovering("upload")
+            return
+        }
 
         if (mediaId != null && hasExceededRetryLimit(mediaId)) {
             Timber.tag(TAG).w("Song $mediaId has exceeded retry limit, skipping")
+            recovering("gave_up")
             markSongAsFailed(mediaId)
             handleFinalFailure()
             return
@@ -4517,36 +4527,42 @@ class MusicService :
 
         when {
             isAudioRendererError(error) -> {
+                recovering("output")
                 Timber.tag(TAG).d("AudioTrack error detected (${error.errorCode}), performing safe recovery")
                 handleAudioRendererError(mediaId)
                 return
             }
 
             isRangeNotSatisfiableError(error) -> {
+                recovering("range")
                 Timber.tag(TAG).d("Range Not Satisfiable (416) detected, performing strict recovery")
                 handleRangeNotSatisfiableError(mediaId)
                 return
             }
 
             isPageReloadError(error) -> {
+                recovering("page_reload")
                 Timber.tag(TAG).d("Page reload error detected, performing strict recovery")
                 handlePageReloadError(mediaId)
                 return
             }
 
             isExpiredUrlError(error) -> {
+                recovering("new_address")
                 Timber.tag(TAG).d("Expired URL (403/410) detected, refreshing stream URL")
                 handleExpiredUrlError(mediaId, failedStreamClient)
                 return
             }
 
             isFileNotFoundError(error) -> {
+                recovering("cache_file_gone")
                 Timber.tag(TAG).d("Cache file missing (ENOENT) detected, refreshing stream")
                 handleFileNotFoundError(mediaId)
                 return
             }
 
             isRemotePlaybackError(error) -> {
+                recovering("new_address_remote")
                 Timber.tag(TAG).d("Remote playback error detected (${error.errorCode}), refreshing stream URL")
                 handleExpiredUrlError(mediaId, failedStreamClient)
                 return
@@ -4555,29 +4571,34 @@ class MusicService :
             !isNetworkConnected.value -> {
                 if (skipUnplayableWhileOffline()) return
                 Timber.tag(TAG).d("No internet connection, waiting for connection")
+                recovering("wait_for_network")
                 waitOnNetworkError()
                 return
             }
 
             isNetworkRelatedError(error) -> {
+                recovering("network")
                 Timber.tag(TAG).d("Network-related error detected while connected, attempting recovery")
                 handleGenericIOError(mediaId)
                 return
             }
 
             isStreamClientError(error) -> {
+                recovering("next_client")
                 Timber.tag(TAG).d("Stream client error detected (${error.errorCode}), trying the next client")
                 handleStreamClientError(mediaId, failedStreamClient)
                 return
             }
 
             isStuckPlayerError(error) -> {
+                recovering("stuck")
                 Timber.tag(TAG).d("Stuck-player timeout detected (${error.errorCode}), trying the next client")
                 handleStreamClientError(mediaId, failedStreamClient)
                 return
             }
         }
 
+        recovering("none")
         if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
             Timber.tag(TAG).d("Auto-skipping to next track due to unrecoverable error")
             skipOnError()
@@ -5286,28 +5307,32 @@ class MusicService :
     ): DataSource.Factory {
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
-            val askedAt = SystemClock.elapsedRealtime()
+            val opening = Opening(mediaId, dataSpec.position, AppLog.starts) { SystemClock.elapsedRealtime() }
             // Row 258: a feed episode with a confident channel-upload match plays the upload.
-            resolveAdFreeUpload(dataSpec, mediaId, normalizationProcessor, playerProvider)?.let { return@Factory it }
-            val storedFormat = runBlocking(Dispatchers.IO) { database.format(mediaId).first() }
-            applyAudioNormalizationBeforePlayback(
-                processor = normalizationProcessor,
-                playerProvider = playerProvider,
-                mediaId = mediaId,
-                loudnessDb = storedFormat?.loudnessDb,
-                perceptualLoudnessDb = storedFormat?.perceptualLoudnessDb,
-                preserveCachedIfMissing = true,
-            )
+            resolveAdFreeUpload(dataSpec, mediaId, normalizationProcessor, playerProvider, opening)?.let { return@Factory it }
+            val storedFormat =
+                recentFormats[mediaId]
+                    ?: opening.part("format") { runBlocking(Dispatchers.IO) { database.format(mediaId).first() } }
+            opening.part("loudness") {
+                applyAudioNormalizationBeforePlayback(
+                    processor = normalizationProcessor,
+                    playerProvider = playerProvider,
+                    mediaId = mediaId,
+                    loudnessDb = storedFormat?.loudnessDb,
+                    perceptualLoudnessDb = storedFormat?.perceptualLoudnessDb,
+                    preserveCachedIfMissing = true,
+                )
+            }
 
             val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
 
             if (!shouldBypassCache) {
-                val usePlayerCache = dataStore.get(EnableSongCacheKey, true)
+                val usePlayerCache = opening.part("settings") { dataStore.get(EnableSongCacheKey, true) }
 
                 val contentLength =
                     storedFormat?.contentLength
-                        ?: ContentMetadata
-                            .getContentLength(downloadCache.getContentMetadata(mediaId))
+                        ?: opening
+                            .part("downloads") { ContentMetadata.getContentLength(downloadCache.getContentMetadata(mediaId)) }
                             .takeIf { it > 0L }
                 val requiredLength =
                     when {
@@ -5319,22 +5344,22 @@ class MusicService :
                 // Row 258: publisher audio is stored as MP3; YouTube's streams are Opus or AAC.
                 val cachedSource =
                     if (storedFormat?.mimeType == "audio/mpeg") EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE
-                if (downloadCache.isCached(mediaId, dataSpec.position, requiredLength)) {
-                    AppLog.starts.stream(mediaId, "download", SystemClock.elapsedRealtime() - askedAt)
+                if (opening.part("downloads") { downloadCache.isCached(mediaId, dataSpec.position, requiredLength) }) {
+                    opening.answered("download")
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
-                if (usePlayerCache && playerCache.isCached(mediaId, dataSpec.position, requiredLength)) {
-                    AppLog.starts.stream(mediaId, "cache", SystemClock.elapsedRealtime() - askedAt)
+                if (usePlayerCache && opening.part("cache") { playerCache.isCached(mediaId, dataSpec.position, requiredLength) }) {
+                    opening.answered("cache")
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
                 songUrlCache[mediaId]?.let { cachedStream ->
-                    AppLog.starts.stream(mediaId, "saved_address", SystemClock.elapsedRealtime() - askedAt, client = cachedStream.clientName)
+                    opening.answered("saved_address", client = cachedStream.clientName)
                     recoverSongDeduped(mediaId)
                     currentStreamClient.value = cachedStream.clientName
                     recordAudioSource(
@@ -5362,10 +5387,8 @@ class MusicService :
                         ),
                     )
                 }.getOrElse { throwable ->
-                    AppLog.starts.stream(
-                        mediaId,
+                    opening.answered(
                         "lookup",
-                        SystemClock.elapsedRealtime() - askedAt,
                         lookup = true,
                         error = (throwable as? PlaybackException)?.errorCodeName ?: throwable.javaClass.simpleName,
                     )
@@ -5404,10 +5427,8 @@ class MusicService :
                 requireNotNull(playbackData) {
                     getString(R.string.error_unknown)
                 }
-            AppLog.starts.stream(
-                mediaId,
+            opening.answered(
                 "lookup",
-                SystemClock.elapsedRealtime() - askedAt,
                 lookup = true,
                 client = nonNullPlayback.streamClient,
             )
@@ -5436,29 +5457,32 @@ class MusicService :
                     perceptualLoudnessDb = perceptualLoudnessDb,
                 )
 
-                format.contentLength?.let { contentLength ->
-                    database.query {
-                        upsert(
-                            FormatEntity(
-                                id = mediaId,
-                                itag = format.itag,
-                                mimeType = format.mimeType.substringBefore(";"),
-                                codecs =
-                                    format.mimeType
-                                        .substringAfter("codecs=", missingDelimiterValue = "")
-                                        .substringBefore(";")
-                                        .trim()
-                                        .removeSurrounding("\""),
-                                bitrate = format.bitrate,
-                                sampleRate = format.audioSampleRate,
-                                contentLength = contentLength,
-                                loudnessDb = loudnessDb,
-                                perceptualLoudnessDb = perceptualLoudnessDb,
-                                playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
-                            ),
+                val contentLength = format.contentLength
+                if (contentLength != null) {
+                    val found =
+                        FormatEntity(
+                            id = mediaId,
+                            itag = format.itag,
+                            mimeType = format.mimeType.substringBefore(";"),
+                            codecs =
+                                format.mimeType
+                                    .substringAfter("codecs=", missingDelimiterValue = "")
+                                    .substringBefore(";")
+                                    .trim()
+                                    .removeSurrounding("\""),
+                            bitrate = format.bitrate,
+                            sampleRate = format.audioSampleRate,
+                            contentLength = contentLength,
+                            loudnessDb = loudnessDb,
+                            perceptualLoudnessDb = perceptualLoudnessDb,
+                            playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
                         )
-                    }
-                } ?: Timber.tag(TAG).w("Skipping format persistence without content length for $mediaId")
+                    recentFormats.put(found)
+                    database.query { upsert(found) }
+                } else {
+                    recentFormats.forget(mediaId)
+                    Timber.tag(TAG).w("Skipping format persistence without content length for $mediaId")
+                }
                 recoverSongDeduped(mediaId, nonNullPlayback)
 
                 if (bypassCacheForQualityChange.remove(mediaId)) {
@@ -5498,6 +5522,9 @@ class MusicService :
         }
     }
 
+    /** Formats just looked up, for the second opening of a start in the middle of a song. */
+    private val recentFormats = RecentFormats({ SystemClock.elapsedRealtime() })
+
     /** Row 258: loudness of each ad-free upload fetched this run, by its cache key. */
     private val adFreeLoudness = ConcurrentHashMap<String, Pair<Double?, Double?>>()
 
@@ -5518,14 +5545,17 @@ class MusicService :
         mediaId: String,
         normalizationProcessor: VolumeNormalizationAudioProcessor,
         playerProvider: () -> ExoPlayer?,
+        opening: Opening,
     ): DataSpec? {
         val swap: AdFreeSwap =
             when {
                 adFreeSource.pinnedSwap(mediaId) != null -> adFreeSource.pinnedSwap(mediaId)
                 adFreeSource.isDecided(mediaId) -> null
-                else -> runBlocking(Dispatchers.IO) { adFreeSource.decide(mediaId, downloaded = isDownloadedMedia(mediaId)) }
+                else ->
+                    opening.part("swap") {
+                        runBlocking(Dispatchers.IO) { adFreeSource.decide(mediaId, downloaded = isDownloadedMedia(mediaId)) }
+                    }
             } ?: return null
-        val askedAt = SystemClock.elapsedRealtime()
         val key = swap.cacheKey
         val keyed = dataSpec.buildUpon().setKey(key).build()
         fun ready(stream: CachedStreamUrl?): DataSpec {
@@ -5539,11 +5569,11 @@ class MusicService :
 
         val requiredLength = if (dataSpec.length >= 0) dataSpec.length else CHUNK_LENGTH
         if (dataStore.get(EnableSongCacheKey, true) && playerCache.isCached(key, dataSpec.position, requiredLength)) {
-            AppLog.starts.stream(mediaId, "upload_cache", SystemClock.elapsedRealtime() - askedAt)
+            opening.answered("upload_cache")
             return ready(null)
         }
         songUrlCache[key]?.let {
-            AppLog.starts.stream(mediaId, "upload_saved_address", SystemClock.elapsedRealtime() - askedAt)
+            opening.answered("upload_saved_address")
             return ready(it)
         }
 
@@ -5558,10 +5588,8 @@ class MusicService :
                 )
             }.getOrNull()?.takeIf { it.streamClient != InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT }
                 .also {
-                    AppLog.starts.stream(
-                        mediaId,
+                    opening.answered(
                         "upload_lookup",
-                        SystemClock.elapsedRealtime() - askedAt,
                         lookup = true,
                         client = it?.streamClient,
                         error = if (it == null) "no_stream" else null,

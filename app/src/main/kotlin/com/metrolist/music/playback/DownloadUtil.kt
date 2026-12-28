@@ -5,6 +5,8 @@
 
 package com.metrolist.music.playback
 
+import com.metrolist.music.logging.AppLog
+import com.metrolist.music.logging.errorKinds
 import android.content.Context
 import android.net.ConnectivityManager
 import androidx.core.content.getSystemService
@@ -252,6 +254,19 @@ constructor(
                     ) {
                         if (download.state == Download.STATE_FAILED && finalException.isExpiredStreamError()) {
                             songUrlCache.invalidate(download.request.id)
+                        }
+
+                        when (download.state) {
+                            Download.STATE_COMPLETED ->
+                                AppLog.event(
+                                    "download.done",
+                                    "song" to download.request.id,
+                                    "kb" to download.bytesDownloaded / 1024,
+                                    "ms" to download.updateTimeMs - download.startTimeMs,
+                                )
+                            Download.STATE_FAILED ->
+                                AppLog.event("download.failed", "song" to download.request.id, "error" to errorKinds(finalException), "net" to AppLog.network())
+                            else -> Unit
                         }
 
                         downloads.update { map ->

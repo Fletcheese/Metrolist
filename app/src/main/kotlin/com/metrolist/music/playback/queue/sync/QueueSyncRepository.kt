@@ -5,6 +5,9 @@
 
 package com.metrolist.music.playback.queue.sync
 
+import android.os.SystemClock
+import com.metrolist.music.logging.AppLog
+import com.metrolist.music.logging.SyncRun
 import android.content.Context
 import com.metrolist.music.constants.DEFAULT_QUEUE_SYNC_URL
 import com.metrolist.music.constants.QueueSyncCursorKey
@@ -79,6 +82,8 @@ class QueueSyncRepository @Inject constructor(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val lock = Any()
     private var dueAt = Long.MAX_VALUE
+    private var dueWhy = ""
+    private var run = SyncRun("", 0, SystemClock::elapsedRealtime)
     @Volatile private var foreground = false
     @Volatile private var syncing = false
     /** Counts finished sync attempts, so an alarm can wait for the one it started. */
@@ -99,22 +104,22 @@ class QueueSyncRepository @Inject constructor(
         scope.launch(Dispatchers.IO) { runLoop() }
         scope.launch {
             queueBoard.syncNudges.collect { nudge ->
-                schedule(if (nudge == QueueBoard.SyncNudge.CONTENT) EDIT_DELAY_MS else FLUSH_DELAY_MS)
+                if (nudge == QueueBoard.SyncNudge.CONTENT) schedule(EDIT_DELAY_MS, "edit") else schedule(FLUSH_DELAY_MS, "place")
             }
         }
     }
 
     fun onForeground() {
         foreground = true
-        schedule(0)
+        schedule(0, "opened")
     }
 
     fun onBackground() {
         foreground = false
-        schedule(0)
+        schedule(0, "left")
     }
 
-    fun syncNow() = schedule(0)
+    fun syncNow() = schedule(0, "asked")
 
     fun keepLocal(conflict: SyncConflict) = resolve(conflict, Choice.LOCAL)
 
@@ -123,11 +128,19 @@ class QueueSyncRepository @Inject constructor(
     private fun resolve(conflict: SyncConflict, choice: Choice) {
         synchronized(lock) { resolutions[conflict.queueId] = conflict to choice }
         _conflicts.value = _conflicts.value.filterNot { it.queueId == conflict.queueId }
-        schedule(0)
+        schedule(0, "settled")
     }
 
-    private fun schedule(delayMs: Long) {
-        val due = synchronized(lock) { minOf(dueAt, System.currentTimeMillis() + delayMs).also { dueAt = it } }
+    private fun schedule(delayMs: Long, why: String) {
+        val due =
+            synchronized(lock) {
+                val asked = System.currentTimeMillis() + delayMs
+                if (asked < dueAt) {
+                    dueAt = asked
+                    dueWhy = why
+                }
+                dueAt
+            }
         wake.trySend(Unit)
         // In the background the coroutine timer can't be trusted (Doze stops it and blocks the
         // network), so an allow-while-idle alarm backs it up. See QueueSyncAlarm.
@@ -157,26 +170,32 @@ class QueueSyncRepository @Inject constructor(
                 wait == null -> wake.receive()
                 wait > 0 -> withTimeoutOrNull(wait) { wake.receive() }
                 else -> {
-                    synchronized(lock) { dueAt = Long.MAX_VALUE }
+                    synchronized(lock) {
+                        run = SyncRun(dueWhy, -wait, SystemClock::elapsedRealtime)
+                        dueAt = Long.MAX_VALUE
+                    }
                     syncing = true
+                    var error: Exception? = null
                     val ok = try {
                         syncOnce()
                     } catch (e: Exception) {
+                        error = e
                         Timber.tag(TAG).w(e, "Queue sync failed")
                         setStatus("Failed: ${e.message ?: e.javaClass.simpleName}")
                         false
                     } finally {
                         syncing = false
                     }
+                    run.fields(ok, error)?.let { AppLog.event("sync.run", *it.toTypedArray()) }
                     attempts.value++
                     if (ok) {
                         failures = 0
-                        if (foreground) schedule(PERIOD_MS)
+                        if (foreground) schedule(PERIOD_MS, "period")
                     } else {
                         failures++
                         if (foreground || failures <= BACKGROUND_RETRIES) {
                             val first = if (foreground) RETRY_MIN_MS else BACKGROUND_RETRY_MIN_MS
-                            schedule(minOf(first shl minOf(failures - 1, 10), RETRY_MAX_MS))
+                            schedule(minOf(first shl minOf(failures - 1, 10), RETRY_MAX_MS), "retry")
                         }
                     }
                 }
@@ -214,6 +233,7 @@ class QueueSyncRepository @Inject constructor(
 
         val cursor = store.get(QueueSyncCursorKey, 0L)
         val pulled = api.list(if (cursor > 0) maxOf(cursor - CURSOR_OVERLAP_MS, 0L) else 0L)
+        run.pulled = pulled.queues.size
         val remotes = pulled.queues.associateBy { it.id }
         val (localIds, states) = queueBoard.syncSnapshot()
 
@@ -232,8 +252,10 @@ class QueueSyncRepository @Inject constructor(
             }
             if (outcome != Outcome.Done && remote != null) nextCursor = minOf(nextCursor, remote.serverUpdatedAt - 1)
             if (outcome is Outcome.Conflicted) conflicts += outcome.conflict
+            if (outcome == Outcome.Deferred) run.deferred++
         }
         _conflicts.value = conflicts
+        run.conflicts = conflicts.size
 
         context.safeDataStoreEdit {
             it[QueueSyncCursorKey] = nextCursor
@@ -273,9 +295,9 @@ class QueueSyncRepository @Inject constructor(
                     // song playing carries on; any other change waits until playback pauses.
                     val content = decision.remote.content ?: return Outcome.Deferred
                     val index = queueBoard.liveApplyIndex(id, content) ?: return Outcome.Deferred
-                    return if (queueBoard.applyRemote(decision.remote, livePlayingIndex = index)) Outcome.Done else Outcome.Deferred
+                    return if (queueBoard.applyRemote(decision.remote, livePlayingIndex = index)) applied() else Outcome.Deferred
                 }
-                return if (queueBoard.applyRemote(decision.remote)) Outcome.Done else Outcome.Deferred
+                return if (queueBoard.applyRemote(decision.remote)) applied() else Outcome.Deferred
             }
             is ContentDecision.Adopt -> adopt(id, decision.remote, localHash)
             is ContentDecision.Conflict -> {
@@ -294,10 +316,18 @@ class QueueSyncRepository @Inject constructor(
             PlaybackDecision.None -> Unit
             PlaybackDecision.ApplyRemote -> {
                 // Playing here: this device's position is the live one and goes up next time.
-                if (!(queueBoard.isLoadedInPlayer(id) && queueBoard.playerPlaying)) queueBoard.applyRemotePlayback(remote!!)
+                if (!(queueBoard.isLoadedInPlayer(id) && queueBoard.playerPlaying)) {
+                    queueBoard.applyRemotePlayback(remote!!)
+                    applied()
+                }
             }
             PlaybackDecision.Push -> pushPlayback(api, id, fresh!!, device)
         }
+        return Outcome.Done
+    }
+
+    private fun applied(): Outcome {
+        run.applied++
         return Outcome.Done
     }
 
@@ -315,7 +345,7 @@ class QueueSyncRepository @Inject constructor(
             playbackAt = playbackAt,
             playbackBy = device,
         )
-        return when (val result = api.put(id, body)) {
+        return when (val result = api.put(id, body).also { run.sent++ }) {
             is PutResult.Ok -> {
                 queueBoard.updateSyncState(id) {
                     it.copy(
@@ -447,7 +477,7 @@ class QueueSyncRepository @Inject constructor(
             editedAt = state.editedAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
             editedBy = state.editedBy ?: syncDeviceName(context),
         )
-        return when (val result = api.put(id, body)) {
+        return when (val result = api.put(id, body).also { run.sent++ }) {
             is PutResult.Ok -> {
                 queueBoard.updateSyncState(id) { it.copy(baseRev = result.queue.rev, syncedHash = TOMBSTONE_HASH, deleted = true) }
                 Outcome.Done
@@ -469,6 +499,7 @@ class QueueSyncRepository @Inject constructor(
     private suspend fun pushPlayback(api: QueueSyncApi, id: String, state: QueueSyncEntity, device: String) {
         val playback = queueBoard.exportPlayback(id) ?: return
         val result = api.put(id, PutBody(playback = playback, playbackAt = state.playbackAt, playbackBy = device))
+        run.sent++
         if (result is PutResult.Ok) {
             queueBoard.updateSyncState(id) { it.copy(playbackSyncedAt = maxOf(it.playbackSyncedAt, state.playbackAt)) }
         }
