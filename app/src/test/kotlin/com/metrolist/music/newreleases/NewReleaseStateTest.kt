@@ -44,10 +44,92 @@ class NewReleaseStateTest {
         assertEquals(2, state.releases.size)
     }
 
+    /** Found, but as if he had seen it: nothing to alert about here, and nothing for the server to hand out. */
+    private fun NewReleaseState.assertQuiet(vararg ids: String) {
+        assertEquals(ids.toSet(), found())
+        assertTrue(copy(roundOpen = false).toNotify(emptySet(), releases.maxOf { it.foundAt }).isEmpty())
+        assertTrue(releases.all { it.quiet && it.shared().seenAt > 0 && it.shared().notifiedAt == 0L })
+        assertTrue("other devices can tell as well", releases.all { it.shared().found().quiet })
+    }
+
     @Test
-    fun `the first release of an artist who had none is new`() {
-        val state = NewReleaseState().checked(a, emptyList(), start).checked(a, listOf(listOf(single("1"))), start + day)
-        assertEquals(setOf("1"), state.found())
+    fun `a heading the first check did not get does not alert when it turns up, this year's are listed`() {
+        val singles = listOf(single("s1"))
+        val albums = listOf(album("new", "Night Bus")) + (1..9).map { album("$it", year = 2026 - it) }
+        var state = NewReleaseState().checked(a, listOf(singles), start).checked(a, listOf(albums, singles), start + day / 24)
+        state.assertQuiet("new")
+        // From then on it is a heading like any other.
+        state = state.checked(a, listOf(listOf(album("next")) + albums.dropLast(1), singles), start + day)
+        assertEquals(listOf("next"), state.toNotify(emptySet(), start + day).map { it.id })
+    }
+
+    @Test
+    fun `the first release of an artist who had none is listed without an alert`() {
+        NewReleaseState().checked(a, emptyList(), start).checked(a, listOf(listOf(single("1"))), start + day).assertQuiet("1")
+    }
+
+    @Test
+    fun `a heading missing for a while was not read, and what came out meanwhile is new`() {
+        val december = Instant.parse("2026-12-10T12:00:00Z").toEpochMilli()
+        val singles = listOf(single("s1"))
+        var state = NewReleaseState().checked(a, listOf(listOf(album("1")), singles), december)
+        repeat(60) { state = state.checked(a, listOf(singles), december + (it + 1) * day) }
+        state = state.checked(a, listOf(listOf(album("2", year = 2026), album("1")), singles), december + 61 * day)
+        assertEquals("also last year's", listOf("2"), state.toNotify(emptySet(), december + 61 * day).map { it.id })
+    }
+
+    @Test
+    fun `a heading that shows fewer than it should is not read until its full list is, or the second time`() {
+        val part = listOf(listOf(album("1"), album("2")))
+        val whole = (0..12).map { album("$it") }
+        val first = NewReleaseState().checked(a, part, start, withMore = setOf("Albums"))
+        first.checked(a, listOf(whole.take(10)), start + day, withMore = setOf("Albums")).assertQuiet("0", "3", "4", "5", "6", "7", "8", "9")
+        val twice = first.checked(a, part, start + day, withMore = setOf("Albums"))
+        assertEquals(setOf("x"), twice.checked(a, listOf(listOf(album("x")) + part.single()), start + 2 * day, withMore = setOf("Albums")).found())
+        val read = NewReleaseState().checked(a, part, start, full = mapOf("Albums" to whole), withMore = setOf("Albums"))
+        assertEquals(setOf("x"), read.checked(a, listOf(listOf(album("x")) + part.single()), start + day, withMore = setOf("Albums")).found())
+    }
+
+    @Test
+    fun `what the version before remembers tells which headings it read`() {
+        // As that version wrote it: Paper Harbour's page came without albums, Tin Comet's was whole.
+        val stored =
+            NewReleaseState(
+                artists =
+                    mapOf(
+                        a.id to ArtistRecord(start, start, 0, setOf("full list|$SINGLES|20614", "s1", "$SINGLES|title s1|2026")),
+                        b.id to ArtistRecord(start, start, 0, setOf("b1", "Albums|title b1|2026", "s2", "$SINGLES|title s2|2026")),
+                    ),
+            )
+        val albums = (1..10).map { album("$it") }
+        val upgraded = stored.checked(a, listOf(albums, listOf(single("s1"))), start + day)
+        upgraded.assertQuiet(*albums.map { it.id }.toTypedArray())
+        val state = upgraded.checked(b, listOf(listOf(album("b2"), album("b1")), listOf(single("s2"))), start + day)
+        assertEquals("and what is really new still alerts", listOf("b2"), state.toNotify(emptySet(), start + day).map { it.id })
+    }
+
+    @Test
+    fun `an announced first album alerts when it is out`() {
+        val singles = listOf(single("s1"))
+        val state =
+            NewReleaseState().checked(a, listOf(singles), start)
+                .checked(a, listOf(listOf(album("1", year = null)), singles), start + day)
+                .checked(a, listOf(listOf(album("1")), singles), start + 2 * day)
+        assertEquals(listOf("1"), state.toNotify(emptySet(), start + 2 * day).map { it.id })
+    }
+
+    @Test
+    fun `which headings were read is shared, and a version that does not know the note keeps it`() {
+        val singles = listOf(single("s1"))
+        val mine = NewReleaseState().checked(a, listOf(listOf(album("0", year = null)), singles), start)
+        fun reply(record: SharedRecord) =
+            SyncReply(serverTime = start, cursor = 1, full = false, settings = ListSettings(), check = ListCheck(), checks = listOf(record))
+        val theirs = NewReleaseState().merged(reply(mine.artists[a.id]!!.shared(a.id)))
+        val next = listOf(listOf(album("1")), singles)
+        assertEquals(1, theirs.checked(a, next, start + day).copy(roundOpen = false).toNotify(emptySet(), start + day).size)
+        // Muted on the server: afresh, so the first check only records.
+        val afresh = mine.sent(mine.artists, emptyList()).merged(reply(SharedRecord(a.id, 0, 0, 0, emptyList())))
+        assertTrue(afresh.checked(a, next, start + day).releases.isEmpty())
     }
 
     @Test
@@ -174,7 +256,7 @@ class NewReleaseStateTest {
 
     @Test
     fun `singles he does not want are recorded, and stay quiet when he wants them again`() {
-        val old = listOf(listOf(album("1")))
+        val old = listOf(listOf(album("1")), listOf(single("0")))
         val page = listOf(listOf(album("2"), album("1")), listOf(single("3").copy(single = true), single("4")))
         val state = NewReleaseState().checked(a, old, start).checked(a, page, start + day, singles = false)
         assertEquals(setOf("2", "3", "4"), state.found())

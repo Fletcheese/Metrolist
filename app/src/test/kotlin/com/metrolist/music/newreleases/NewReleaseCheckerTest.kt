@@ -151,6 +151,30 @@ class NewReleaseCheckerTest {
     }
 
     @Test
+    fun `a page that came without its albums the first time raises no alert an hour later`() {
+        artists.forEach { albums[it.id] = listOf("${it.id}-old" to "Old ${it.id}") }
+        albums["UC2"] = listOf("x" to "Night Bus") + (1..9).map { "a$it" to "Title a$it" }
+        val singlesOnly: suspend (String) -> Result<ArtistPage> = { id ->
+            val single = ArtistSection("Singles & EPs", listOf(item("s-$id")), null)
+            val page = page(id)
+            Result.success(page.copy(sections = if (id == "UC2" && asked.size <= 3) listOf(single) else page.sections + single))
+        }
+        run(fetch = singlesOnly)
+        now += day
+        run(fetch = singlesOnly)
+        assertTrue(notifications.isEmpty())
+        assertEquals(10, state().releases.count { it.quiet })
+        // An artist added later, by hand or because fewer songs are needed, starts the same way.
+        artists = artists + ArtistAlert(AlertArtistRow("UC4", "Artist 4", null, true, false, false))
+        albums["UC4"] = listOf("z" to "Copper Sky")
+        release("UC2", "y")
+        now += day
+        run(fetch = singlesOnly)
+        assertEquals(listOf(listOf("y")), notifications)
+        assertEquals(setOf("UC2"), state().releases.flatMap { release -> release.artists.map { it.id } }.toSet())
+    }
+
+    @Test
     fun `everything new comes in one notification, once, also after a restart`() {
         baseline()
         assertTrue("the first round is silent", notifications.isEmpty())

@@ -292,7 +292,7 @@ private fun ArtistAlertRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary,
             )
-            val new = finds.filter { it.leftOut == null }
+            val new = finds.filter { it.leftOut == null && !it.quiet }
             if (new.isNotEmpty()) {
                 Text(
                     text = pluralStringResource(R.plurals.release_alert_finds, new.size, new.size, new.first().title),

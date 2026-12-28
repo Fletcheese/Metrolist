@@ -41,8 +41,9 @@ fun releasesIn(items: List<YTItem>, kind: String): List<ListedRelease> =
 /**
  * What is remembered of an artist. [checkedAt] is the last check that worked, 0 if none has yet;
  * [triedAt] also counts those that failed. [known] holds ids and [ListedRelease.key]s, and for each
- * full list that was read, a note of the day ([fullListReadOn]): it is all a server of any version
- * has to keep. Of a full list only this year's and last year's are in it, as older ones are never new.
+ * full list that was read, a note of the day ([fullListReadOn]), and for each heading a note that
+ * it was read ([newFrom]): it is all a server of any version has to keep. Of a full list only this
+ * year's and last year's are in it, as older ones are never new.
  */
 @Serializable
 data class ArtistRecord(
@@ -57,8 +58,32 @@ data class ArtistRecord(
     fun fullListReadOn(kind: String): Long? =
         known.filter { it.startsWith(FULL + kind + "|") }.maxOfOrNull { it.substringAfterLast('|').toLongOrNull() ?: 0 }
 
+    /**
+     * The earliest year of what can be new under heading [kind] of the page, by when that was last
+     * read. Null if it never was: YouTube sometimes leaves a heading out, so that it was not there
+     * says nothing. Versions before this note kept only the releases, and those name their heading.
+     */
+    fun newFrom(kind: String): Int? {
+        val noted = known.filter { it.startsWith("$HEADING$kind|") }.maxOfOrNull { it.substringAfterLast('|').toIntOrNull() ?: INCOMPLETE }
+        if (noted != null) return noted.takeIf { it != INCOMPLETE }
+        return yearOf(checkedAt - YEAR_GRACE_MS).takeIf { known.any { it.startsWith("$kind|") } || fullListReadOn(kind) != null }
+    }
+
+    /** The headings read so far. */
+    val headings: Set<String>
+        get() = known.filter { '|' in it }.mapTo(LinkedHashSet()) { it.removePrefix(HEADING).removePrefix(FULL).substringBefore('|') }
+
     companion object {
         const val FULL = "full list|"
+        const val HEADING = "heading|"
+
+        /** In place of the year: there, but not all of it. */
+        const val INCOMPLETE = 0
+
+        fun isNote(known: String) = known.startsWith(FULL) || known.startsWith(HEADING)
+
+        /** A release out in late December can first show in January. */
+        const val YEAR_GRACE_MS = 30 * 24 * 3_600_000L
     }
 }
 
@@ -92,6 +117,12 @@ data class FoundRelease(
     val leftOut: LeftOut? = null,
 ) {
     val key get() = ListedRelease(id, title, kind, year, thumbnail).key
+
+    /**
+     * It was recorded as seen when it was found, so no device alerted: see [NewReleaseState.checked].
+     * Told by the times, which every version and the server keep.
+     */
+    val quiet get() = seenAt > 0 && seenAt == foundAt && notifiedAt == 0L
 }
 
 /**
@@ -100,6 +131,16 @@ data class FoundRelease(
  *
  * YouTube gives a release's year, not its date, so "new" means "not on the page when it was last
  * read", with the year as a guard.
+ *
+ * That needs an earlier reading to compare with, for each heading of the page by itself: "Albums"
+ * may be missing one day and be back the next with ten albums. So:
+ *  - An artist's first check only records.
+ *  - A heading seen for the first time after that never alerts. What is on it from this year is
+ *    listed as found without an alert, as it may be a first album or have been out for months.
+ *  - A heading that is missing was not read. It keeps what is known, the next round looks again,
+ *    and what came out meanwhile is then new.
+ *  - A heading that says it has more than it shows, but shows fewer than ten, came incomplete. It
+ *    counts as read once its full list was, or the second time.
  */
 @Serializable
 data class NewReleaseState(
@@ -139,7 +180,7 @@ data class NewReleaseState(
 
     /**
      * What is there that was not before: on the page ([listed]) and in the [full] lists read this
-     * time, by heading. Nothing on an artist's first check, nor from a full list the first time.
+     * time, by heading. Nothing on an artist's first check, nor from a heading or a full list the first time.
      *
      * An album that is announced has no year yet. It is passed over, and not remembered either, so
      * that it is new on the day it has one: when it is out.
@@ -151,8 +192,17 @@ data class NewReleaseState(
     ): List<ListedRelease> {
         val record = artists[artistId]?.takeIf { it.checkedAt > 0 } ?: return emptyList()
         val fromFull = full.filterKeys { record.fullListReadOn(it) != null }.values
-        return (listed + fromFull)
+        return (listed.filter { record.newFrom(it.first().kind) != null } + fromFull)
             .flatMap { section -> record.unknownIn(section).filterNot { it.second }.map { it.first } }
+            .distinctBy { it.id }
+            .distinctBy { it.key }
+    }
+
+    /** What could be new, but is under a heading that was not read before. */
+    fun firstSeenIn(artistId: String, listed: List<List<ListedRelease>>): List<ListedRelease> {
+        val record = artists[artistId]?.takeIf { it.checkedAt > 0 } ?: return emptyList()
+        return listed.filter { record.newFrom(it.first().kind) == null }
+            .flatMap { section -> record.unknownIn(section).map { it.first } }
             .distinctBy { it.id }
             .distinctBy { it.key }
     }
@@ -164,12 +214,12 @@ data class NewReleaseState(
      */
     fun unclearIn(artistId: String, listed: List<List<ListedRelease>>): Set<String> {
         val record = artists[artistId]?.takeIf { it.checkedAt > 0 } ?: return emptySet()
-        return listed.filter { section -> record.unknownIn(section).any { it.second } }.mapTo(HashSet()) { it.first().kind }
+        return listed.filter { section -> record.newFrom(section.first().kind) != null && record.unknownIn(section).any { it.second } }.mapTo(HashSet()) { it.first().kind }
     }
 
     /** The releases of a year that could be new and not known, each with whether it may only have come back. */
     private fun ArtistRecord.unknownIn(section: List<ListedRelease>): List<Pair<ListedRelease, Boolean>> {
-        val oldestYear = yearOf(checkedAt - YEAR_GRACE_MS)
+        val oldestYear = section.firstOrNull()?.let { newFrom(it.kind) } ?: yearOf(checkedAt - ArtistRecord.YEAR_GRACE_MS)
         val lastKnown = section.indexOfLast { it.isIn(this) }
         return section.mapIndexedNotNull { place, release ->
             if (release.isIn(this) || release.year == null || release.year < oldestYear) return@mapIndexedNotNull null
@@ -187,8 +237,8 @@ data class NewReleaseState(
     /**
      * A check that worked. [sameAs] says which of the new ones is a release already found through
      * another artist under a different id, as new id to found id. [leftOut] says which are old
-     * music, by id. Those, and singles if he wants none ([singles]), are recorded as if he had seen
-     * them: no device alerts about them, now or after he changes his mind. [withMore] are the
+     * music, by id. Those, those [firstSeenIn] a heading, and singles if he wants none ([singles]),
+     * are recorded as if he had seen them: no device alerts about them, now or later. [withMore] are the
      * headings that have a full list.
      */
     fun checked(
@@ -203,14 +253,16 @@ data class NewReleaseState(
         photo: String? = null,
     ): NewReleaseState {
         val found = releases.associateByTo(LinkedHashMap()) { it.id }
-        newIn(artist.id, listed, full).forEach { release ->
+        val new = newIn(artist.id, listed, full)
+        val firstSeen = firstSeenIn(artist.id, listed).filter { release -> new.none { it.id == release.id } }
+        (new + firstSeen).forEach { release ->
             val existing = found[sameAs[release.id] ?: release.id]
             if (existing != null) {
                 if (existing.artists.none { it.id == artist.id }) {
                     found[existing.id] = existing.copy(artists = existing.artists + artist, unsent = true)
                 }
             } else if (artists.none { (_, record) -> release.id in record.known }) {
-                val quiet = release.id in leftOut || (release.single && !singles)
+                val quiet = release in firstSeen || release.id in leftOut || (release.single && !singles)
                 found[release.id] =
                     FoundRelease(
                         release.id, release.title, release.kind, release.year, release.thumbnail, listOf(artist), now,
@@ -233,7 +285,20 @@ data class NewReleaseState(
             }
         val today = now / DAY_MS
         val kinds = full.keys + before?.known.orEmpty().filter { it.startsWith(ArtistRecord.FULL) }.map { it.removePrefix(ArtistRecord.FULL).substringBeforeLast('|') }
-        val notes = kinds.map { kind -> "${ArtistRecord.FULL}$kind|${if (kind in full) today else before?.fullListReadOn(kind) ?: today}" }
+        val complete = listed.filter { it.first().kind !in withMore || it.size >= FULL_SECTION || it.first().kind in full }.map { it.first().kind }
+        val onPage = listed.map { it.first().kind }
+        val seen = before?.headings.orEmpty()
+        val headings =
+            (seen + onPage).map { kind ->
+                val year =
+                    when {
+                        kind in complete || (kind in onPage && kind in seen) -> yearOf(now - ArtistRecord.YEAR_GRACE_MS)
+                        kind in onPage -> ArtistRecord.INCOMPLETE
+                        else -> before?.newFrom(kind) ?: ArtistRecord.INCOMPLETE
+                    }
+                "${ArtistRecord.HEADING}$kind|$year"
+            }
+        val notes = headings + kinds.map { kind -> "${ArtistRecord.FULL}$kind|${if (kind in full) today else before?.fullListReadOn(kind) ?: today}" }
         val recent = full.values.map { list -> list.filter { (it.year ?: 0) >= yearOf(now) - 1 } }
         // The server keeps a limited number, the first. What it drops is then at the end of each list, where nothing counts as new.
         val inTurn = (0 until (recent.maxOfOrNull { it.size } ?: 0)).flatMap { place -> recent.mapNotNull { it.getOrNull(place) } }
@@ -243,7 +308,7 @@ data class NewReleaseState(
                     add(it.id)
                     add(it.key)
                 }
-                before?.known?.filterTo(this) { !it.startsWith(ArtistRecord.FULL) }
+                before?.known?.filterNotTo(this) { ArtistRecord.isNote(it) }
             }
         return copy(
             artists = artists + (artist.id to ArtistRecord(checkedAt = now, triedAt = now, known = known, unsent = true)),
@@ -409,8 +474,6 @@ data class NewReleaseState(
         /** An artist's page shows this many of each kind at most. */
         const val FULL_SECTION = 10
 
-        /** A release out in late December can first show in January. */
-        private const val YEAR_GRACE_MS = 30 * DAY_MS
         private const val FIRST_RETRY_MS = 30 * MINUTE_MS
         private const val LAST_RETRY_MS = 12 * HOUR_MS
         private const val NOTIFY_ANYWAY_MS = 6 * HOUR_MS

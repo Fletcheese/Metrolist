@@ -210,6 +210,7 @@ fun FoundRelease.status(): String? =
         openedAt > 0 -> stringResource(R.string.new_releases_opened)
         dismissedAt > 0 -> stringResource(R.string.new_releases_dismissed)
         notifiedAt > 0 && notifiedBy != null -> stringResource(R.string.new_releases_alerted_on, notifiedBy)
+        quiet -> stringResource(R.string.new_releases_quiet)
         else -> null
     }
 

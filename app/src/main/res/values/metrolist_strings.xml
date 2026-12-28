@@ -1223,6 +1223,7 @@
     <string name="release_list_alone">This list is only on this device: there is no sync token, or the server has no list yet</string>
     <string name="new_releases_checking_on">The check is running on %1$s</string>
     <string name="new_releases_alerted_on">Alert on %1$s</string>
+    <string name="new_releases_quiet">Found without an alert</string>
     <string name="new_releases_opened">Opened</string>
     <string name="new_releases_dismissed">Dismissed</string>
     <string name="release_alerts_search_hint">Search to find any other artist and add them.</string>

@@ -98,9 +98,11 @@ class ReleaseListServerTest {
                         ListedRelease("r2", "Slow Tram", "Albums", thisYear, null),
                         ListedRelease("r3", "Night Bus (Live)", "Albums", thisYear, null),
                     ) + old.single(),
+                    // A heading the first check did not get.
+                    listOf(ListedRelease("r4", "Low Tide", "Singles & EPs", thisYear, null)),
                 )
             state.inRound(claim.round).checked(artist, old, claim.serverTime - 1)
-                .checked(artist, new, claim.serverTime, full = mapOf("Albums" to new.single()), leftOut = mapOf("r3" to LeftOut.LIVE))
+                .checked(artist, new, claim.serverTime, full = mapOf("Albums" to new.first()), leftOut = mapOf("r3" to LeftOut.LIVE))
         }
         tablet.synced()
         assertTrue(tablet.sync.finishCheck(claim.round))
@@ -108,6 +110,8 @@ class ReleaseListServerTest {
 
         phone.synced()
         assertEquals(tablet.known.load().artists, phone.known.load().artists)
+        assertEquals(setOf("Albums", "Singles & EPs"), phone.known.load().artists["UCa"]!!.let { record -> record.headings.filter { record.newFrom(it) != null }.toSet() })
+        assertTrue(phone.known.load().releases.first { it.id == "r4" }.quiet)
         assertTrue(tablet.sync.claimAlerts().isEmpty())
         val alerts = List(3) { async { phone.sync.claimAlerts() } }.awaitAll().flatten()
         assertEquals(listOf("r2"), alerts.map { it.id })

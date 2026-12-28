@@ -72,7 +72,7 @@ class NewReleaseChecker(
                 // A cancelled request comes back as a failure. It says nothing about the artist.
                 currentCoroutineContext().ensureActive()
                 val listed = result.getOrNull()?.let(::releasesOn)
-                val hadReleases = store.load().artists[artist.id]?.known.orEmpty().isNotEmpty()
+                val hadReleases = store.load().artists[artist.id]?.known.orEmpty().any { !ArtistRecord.isNote(it) }
                 val error =
                     result.exceptionOrNull()
                         ?: IllegalStateException("No releases listed, where there were some").takeIf { listed!!.isEmpty() && hadReleases }
@@ -142,12 +142,15 @@ class NewReleaseChecker(
         fun found() = store.load().newIn(artist.id, listed, lists).filter { new -> store.load().releases.none { it.id == new.id } }
         if (found().isNotEmpty()) more.keys.filter { it !in lists }.forEach { read(it) }
         val new = found()
-        if (new.isEmpty()) return More(lists, more.keys, emptyMap())
+        val firstSeen = store.load().firstSeenIn(artist.id, listed)
+        if (new.isEmpty() && firstSeen.isEmpty()) return More(lists, more.keys, emptyMap())
 
         val others = (listed + lists.values).flatten().distinctBy { it.id }
         val songs = librarySongs(artist.id)
         val leftOut =
             buildMap {
+                // These do not alert anyway, so their tracks are not worth a request.
+                for (release in firstSeen) OldMusic.byTitle(release, others, songs)?.let { put(release.id, it) }
                 for (release in new) {
                     val reason =
                         OldMusic.byTitle(release, others, songs)
@@ -209,7 +212,7 @@ class NewReleaseChecker(
     ): Map<String, String> {
         val state = store.load()
         return buildMap {
-            for (release in state.newIn(artist.id, listed, full)) {
+            for (release in state.newIn(artist.id, listed, full) + state.firstSeenIn(artist.id, listed)) {
                 val alike =
                     state.releases.filter { found ->
                         found.id != release.id && found.key == release.key && found.artists.none { it.id == artist.id }
