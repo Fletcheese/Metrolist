@@ -611,6 +611,22 @@ class MusicService :
                 if (!seekWithinEpisode(wrappedPlayer, forward = false)) super.seekToPrevious()
             }
 
+            // Also when paused already: a pause asked for while FocusRetry waits must end it.
+            override fun pause() {
+                focusRetry.stop("paused")
+                super.pause()
+            }
+
+            override fun stop() {
+                focusRetry.stop("stopped")
+                super.stop()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (!playWhenReady) focusRetry.stop("paused")
+                super.setPlayWhenReady(playWhenReady)
+            }
+
             // Keep Next enabled on the last episode in the queue, where it can still seek.
             override fun isCommandAvailable(command: Int): Boolean =
                 super.isCommandAvailable(command) || (command == Player.COMMAND_SEEK_TO_NEXT && podcastSeekActive(wrappedPlayer))
@@ -1989,14 +2005,25 @@ class MusicService :
                 hasAudioFocus = false
                 audioFocusVolumeMultiplier.value = 1f
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
+                val leftAt =
+                    FocusRetry
+                        .Place(player.currentMediaItem?.mediaId, player.currentMediaItemIndex, player.currentPosition)
+                        .takeIf { player.isPlaying }
                 if (player.isPlaying) {
                     becauseOfSound("interrupted") { player.pause() }
                 }
                 abandonAudioFocus()
                 lastAudioFocusState = focusChange
+                if (leftAt != null) {
+                    lossGeneration = boardQueueGeneration
+                    lossWithSleepTimer = sleepTimer?.isActive == true
+                    focusRetry.lost(leftAt)
+                }
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // A call, say. Android gives the sound back itself.
+                focusRetry.stop("lost_for_a_moment")
                 hasAudioFocus = false
                 audioFocusVolumeMultiplier.value = 1f
                 wasPlayingBeforeAudioFocusLoss = player.isPlaying
@@ -2022,6 +2049,72 @@ class MusicService :
                 applyEffectiveVolume()
                 lastAudioFocusState = focusChange
             }
+        }
+    }
+
+    // What was going on when the sound was lost, for soundRetryObstacle().
+    private var lossGeneration = 0
+    private var lossWithSleepTimer = false
+
+    private val focusRetry =
+        FocusRetry(
+            clock = { android.os.SystemClock.elapsedRealtime() },
+            later = { delayMs, action ->
+                scope.launch {
+                    delay(delayMs)
+                    action()
+                }
+            },
+            obstacle = ::soundRetryObstacle,
+            ask = ::askForSoundAgain,
+            play = { becauseOfSound("asked_again") { player.play() } },
+            putBack = { place ->
+                if (player.currentMediaItemIndex == place.index && player.currentMediaItem?.mediaId == place.song) {
+                    player.seekTo(place.index, place.positionMs)
+                }
+            },
+            log = { AppLog.event("focus.retry", "sid" to AppLog.starts.lastId, *it.toTypedArray()) },
+        )
+
+    /** The car asks to play: if something takes the sound in the first seconds, it is asked for again. */
+    fun onCarStart() = focusRetry.started()
+
+    private fun soundRetryObstacle(answer: (String?) -> Unit) {
+        scope.launch {
+            // Leaving the car takes the sound too, and nothing else tells: no answer in time counts as gone.
+            val reading =
+                applicationScope.async(Dispatchers.IO) {
+                    runCatching { CarConnection.type(this@MusicService) }.getOrDefault(CarConnection.NONE)
+                }
+            val car = withTimeoutOrNull(CAR_ANSWER_MS) { reading.await() } ?: CarConnection.NONE
+            answer(
+                when {
+                    car == CarConnection.NONE -> "car_gone"
+                    audioManager.mode != AudioManager.MODE_NORMAL -> "call"
+                    castConnectionHandler?.isCasting?.value == true -> "casting"
+                    isListenTogetherGuest() -> "guest"
+                    lossGeneration != boardQueueGeneration || player.mediaItemCount == 0 -> "another_start"
+                    lossWithSleepTimer && sleepTimer?.isActive != true -> "sleep_timer"
+                    dataStore.get(PauseOnMute, false) && (player.isDeviceMuted || player.deviceVolume == 0) -> "muted"
+                    else -> null
+                },
+            )
+        }
+    }
+
+    /** The sound now or not at all: Android giving it later could start the music long after. */
+    private fun askForSoundAgain(): FocusRetry.Answer {
+        val request = audioFocusRequest ?: return FocusRetry.Answer.REFUSED
+        wasPlayingBeforeAudioFocusLoss = false
+        val result = audioManager.requestAudioFocus(request)
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return when (result) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> FocusRetry.Answer.GRANTED
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                audioManager.abandonAudioFocusRequest(request)
+                FocusRetry.Answer.LATER
+            }
+            else -> FocusRetry.Answer.REFUSED
         }
     }
 
@@ -4085,6 +4178,7 @@ class MusicService :
             )
             if (!playWhenReady) AppLog.starts.paused(why)
         }
+        if (playWhenReady) focusRetry.played() else if (soundReason != "interrupted") focusRetry.stop("paused")
 
         // Safety net: if local player tries to start while casting, immediately pause it
         if (playWhenReady && castConnectionHandler?.isCasting?.value == true) {
@@ -7088,6 +7182,7 @@ class MusicService :
         }
         DiscordRpcManager.destroy()
         connectivityObserver.unregister()
+        focusRetry.stop("stopped")
         abandonAudioFocus()
         closeAudioEffectSession()
         mediaLibrarySessionCallback.release()
@@ -7137,6 +7232,7 @@ class MusicService :
     fun stopOnTaskClear() {
         if (taskCleared) return
         taskCleared = true
+        focusRetry.stop("stopped")
         crossfadeJob?.cancel()
         crossfadeJob = null
         crossfadeMessage?.cancel()
@@ -7691,6 +7787,7 @@ class MusicService :
             AppLog.stalls.jumped()
         }
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+            focusRetry.controlled("moved")
             scheduleCrossfade()
         }
         // A pause saves the place and the 10 s timer only runs while playing, so nothing else saves this one.
@@ -7945,6 +8042,9 @@ class MusicService :
         const val EXTRA_ALARM_PLAYLIST_ID = "extra_alarm_playlist_id"
         const val EXTRA_ALARM_RANDOM_SONG = "extra_alarm_random_song"
         private const val ALARM_RESUME_TIMEOUT_MS = 10_000L
+
+        /** How long Android Auto may take to say whether the phone is in a car. */
+        private const val CAR_ANSWER_MS = 300L
         private const val ALARM_SOUND_CHECK_MS = 500L
         private const val ALARM_SOUND_CHECKS = 40
 

@@ -18,6 +18,8 @@ import kotlin.coroutines.CoroutineContext
  * those are "unknown". [packageName] is logged beside it.
  */
 data class Caller(val kind: String, val packageName: String?) {
+    val isCar: Boolean get() = kind == "car" || kind == "car_built_in"
+
     companion object {
         fun of(session: MediaSession, controller: MediaSession.ControllerInfo, appPackage: String): Caller =
             // Logging must never break a request.

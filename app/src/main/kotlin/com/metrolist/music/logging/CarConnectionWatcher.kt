@@ -9,15 +9,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.Uri
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.metrolist.music.playback.CarConnection
 import kotlin.concurrent.thread
 
 /**
- * Notes when the phone connects to a car and leaves it. This asks what androidx.car.app's
- * CarConnection asks, the provider and broadcast that Android Auto offers for it, without adding
- * that library for one value. It can only see this while the app is running.
+ * Notes when the phone connects to a car and leaves it ([CarConnection]). It can only see this while
+ * the app is running.
  */
 internal class CarConnectionWatcher(private val context: Context) {
     private var state: String? = null
@@ -44,7 +43,7 @@ internal class CarConnectionWatcher(private val context: Context) {
     @Synchronized
     private fun readAndLog() {
         val before = state
-        val now = read()
+        val now = CarConnection.type(context)
         if (now == before) return
         state = now
         AppLog.car = now
@@ -66,24 +65,8 @@ internal class CarConnectionWatcher(private val context: Context) {
         }
     }
 
-    private fun read(): String =
-        context.contentResolver.query(PROVIDER, arrayOf(COLUMN), null, null, null)?.use { row ->
-            val column = row.getColumnIndex(COLUMN)
-            if (column < 0 || !row.moveToFirst()) "none" else name(row.getInt(column))
-        } ?: "none"
-
     companion object {
         private const val ACTION_UPDATED = "androidx.car.app.connection.action.CAR_CONNECTION_UPDATED"
-        private const val COLUMN = "CarConnectionState"
         private const val COLD_MS = 15_000L
-        private val PROVIDER = Uri.parse("content://androidx.car.app.connection")
-
-        private fun name(type: Int): String =
-            when (type) {
-                0 -> "none"
-                1 -> "native"
-                2 -> "projection"
-                else -> "type_$type"
-            }
     }
 }

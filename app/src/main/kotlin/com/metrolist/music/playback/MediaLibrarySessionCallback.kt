@@ -18,6 +18,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants.EXTRAS_KEY_IS_EXPLICIT
@@ -126,6 +127,7 @@ constructor(
     internal var prepareQueue: (Queue, String?, List<MediaItem>, Boolean, List<MediaItem>) -> Unit =
         { queue, title, items, shuffle, suggestions -> service.prepareSessionQueue(queue, title, items, shuffle, suggestions) }
     internal var playSingleSong: (Queue) -> Unit = { service.playQueue(it) }
+    internal var carAsksToPlay: () -> Unit = { service.onCarStart() }
     internal val newEpisodes = CarNewEpisodes(database)
     internal var playLoaded: suspend () -> Unit = {
         if (service.player.mediaItemCount > 0) {
@@ -279,6 +281,10 @@ constructor(
                 AppLog.controls.pressed(callerOf(session, controller), it, PlayerMoment.of(session.player), AppLog.car)
             }
         }
+        // One command for both play and pause: a pause that comes while paused still reaches the player, which ends it.
+        if (playerCommand == Player.COMMAND_PLAY_PAUSE && !session.player.playWhenReady && callerOf(session, controller).isCar) {
+            carAsksToPlay()
+        }
         return super.onPlayerCommandRequest(session, controller, playerCommand)
     }
 
@@ -364,6 +370,7 @@ constructor(
             } else {
                 null
             }
+        if (isForPlayback && callerOf(mediaSession, controller).isCar) carAsksToPlay()
         return scope.future(AppLog.starts.carry(sid)) {
             val player = service.player
             awaitPlayerItems(RESTORE_WAIT_MS)
@@ -1134,6 +1141,7 @@ constructor(
         startPositionMs: Long,
     ): ListenableFuture<MediaItemsWithStartPosition> {
         val sid = logStart(mediaSession, controller, mediaItems)
+        if (callerOf(mediaSession, controller).isCar) carAsksToPlay()
         return scope.future(Dispatchers.IO + AppLog.starts.carry(sid)) {
             try {
                 resolveMediaItems(mediaItems, startIndex, startPositionMs).also {
