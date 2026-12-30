@@ -117,6 +117,17 @@ internal fun playWhenReadyReason(reason: Int): String =
         else -> "other_$reason"
     }
 
+/** Why the player went to another song. */
+internal fun songChangeReason(reason: Int): String =
+    when (reason) {
+        Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> "ended"
+        Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> "repeated"
+        // Next, previous, or picked from the queue.
+        Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> "skipped"
+        Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> "queue_changed"
+        else -> "other_$reason"
+    }
+
 /** The kinds of speaker or headset in [devices]. Never their names. */
 internal fun audioOutputs(devices: Array<out AudioDeviceInfo>?): List<String> =
     devices.orEmpty().filter { it.isSink }.map { audioOutput(it.type) }.distinct()

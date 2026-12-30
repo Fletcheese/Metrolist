@@ -45,9 +45,42 @@ class StartTrackerTest {
         assertEquals(mapOf("sid" to 1, "song" to "song1", "total_ms" to 5_500L), last())
         assertEquals(listOf("start.request", "start.queue_loaded", "start.stream", "start.playing"), names())
         // Over: a later pause and the give-up timer say nothing more.
+        clock += StartTracker.CUT_WITHIN_MS + 1
         starts.paused("asked")
         timers.single().second()
         assertEquals(4, events.size)
+    }
+
+    private fun playSong(song: String): Int? =
+        starts.request("car", "resume").also {
+            starts.ready(it, song)
+            clock += 2_000
+            starts.playing(song)
+        }
+
+    @Test
+    fun `a start that stops soon after it began is logged as cut, once`() {
+        playSong("song1")
+        clock += 2_000
+        starts.paused("interrupted")
+        assertEquals("start.cut" to mapOf("sid" to 1, "song" to "song1", "after_ms" to 2_000L, "why" to "interrupted"), events.last())
+        val before = events.size
+        starts.paused("asked")
+        starts.request("car", "resume")
+        assertEquals(before + 1, events.size)
+    }
+
+    @Test
+    fun `a start replaced soon after it began is cut, one that lasted is not`() {
+        playSong("song1")
+        clock += StartTracker.CUT_WITHIN_MS
+        playSong("song2")
+        val cut = events.single { it.first == "start.cut" }.second
+        assertEquals(mapOf("sid" to 1, "song" to "song1", "after_ms" to 10_000L, "why" to "replaced", "by" to 2), cut)
+        clock += StartTracker.CUT_WITHIN_MS + 1
+        starts.paused("asked")
+        starts.request("app", "song")
+        assertEquals(1, names().count { it == "start.cut" })
     }
 
     @Test

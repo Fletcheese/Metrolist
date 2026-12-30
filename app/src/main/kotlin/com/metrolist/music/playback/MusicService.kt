@@ -215,6 +215,7 @@ import com.metrolist.music.logging.audioFocusName
 import com.metrolist.music.logging.audioOutputs
 import com.metrolist.music.logging.launchQueue
 import com.metrolist.music.logging.playWhenReadyReason
+import com.metrolist.music.logging.songChangeReason
 import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.models.MediaMetadata as SongMetadata
 import com.metrolist.music.models.PersistPlayerState
@@ -3770,6 +3771,17 @@ class MusicService :
                 scope.launch(Dispatchers.IO) { markCachedIfFullyDownloaded(previousId) }
             }
         }
+        if (AppLog.enabled && mediaItem != null &&
+            (mediaItem.mediaId != lastTransitionedMediaId || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+        ) {
+            AppLog.event(
+                "song.changed",
+                "song" to mediaItem.mediaId,
+                "at" to player.currentMediaItemIndex,
+                "why" to songChangeReason(reason),
+                "playing" to player.playWhenReady,
+            )
+        }
         lastTransitionedMediaId = mediaItem?.mediaId
         queueBoard.loadedSongId = mediaItem?.mediaId
         // FletchTunes offline mode: arriving at a song that isn't downloaded skips past it.
@@ -4064,7 +4076,13 @@ class MusicService :
     ) {
         if (AppLog.enabled) {
             val why = soundReason ?: playWhenReadyReason(reason)
-            AppLog.event("play.changed", "on" to playWhenReady, "why" to why, "song" to player.currentMediaItem?.mediaId)
+            AppLog.event(
+                "play.changed",
+                "on" to playWhenReady,
+                "why" to why,
+                "song" to player.currentMediaItem?.mediaId,
+                "at_ms" to player.currentPosition.takeIf { !playWhenReady },
+            )
             if (!playWhenReady) AppLog.starts.paused(why)
         }
 

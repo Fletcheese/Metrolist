@@ -17,7 +17,8 @@ import kotlin.coroutines.EmptyCoroutineContext
  * Follows each request to play something from when it reaches the app to when sound starts, or to
  * how it ended instead. Events: `start.request`, `start.queue_loaded`, `start.stream`,
  * `start.error`, then `start.playing` or `start.end`. `sid` ties one start's events together and
- * `ms` counts from its request.
+ * `ms` counts from its request. A start that was heard and then stopped within seconds is followed
+ * by `start.cut`.
  *
  * `start.steps` follows the last one: what happened on the way ([step]), in one line, so that the
  * wait between finding the audio and hearing it can be split up.
@@ -41,6 +42,9 @@ class StartTracker internal constructor(
         var song: String? = null
         var error: String? = null
         var ended = false
+
+        /** When it was heard, until it has lasted or was cut off. */
+        var heardAt: Long? = null
         val sources = HashSet<String>()
         val steps = LinkedHashMap<String, Any?>()
         var beatDue = 0L
@@ -170,7 +174,7 @@ class StartTracker internal constructor(
         val sid = ++count
         val target = listOf(kind, list, song)
         val before = latest?.takeUnless { it.ended }
-        if (before != null) finish(before, "replaced", "by" to sid)
+        if (before != null) finish(before, "replaced", "by" to sid) else cut("replaced", "by" to sid)
         latest = Start(sid, clock(), target)
         log(
             "start.request",
@@ -249,8 +253,18 @@ class StartTracker internal constructor(
     /** The player was paused, by someone or by a failure. */
     @Synchronized
     fun paused(reason: String) {
+        cut(reason)
         val start = latest?.takeIf { !it.ended && it.ready } ?: return
         if (start.error != null) finish(start, "failed", "error" to start.error) else finish(start, "paused", "why" to reason)
+    }
+
+    /** The sound has stopped, or something else starts: was the last start only just heard? */
+    private fun cut(why: String, vararg more: Pair<String, Any?>) {
+        val start = latest ?: return
+        val after = clock() - (start.heardAt ?: return)
+        start.heardAt = null
+        if (after > CUT_WITHIN_MS) return
+        log("start.cut", listOf<Pair<String, Any?>>("sid" to start.sid, "song" to start.song, "after_ms" to after, "why" to why) + more)
     }
 
     @Synchronized
@@ -273,6 +287,7 @@ class StartTracker internal constructor(
 
     private fun played(start: Start, song: String?, already: Boolean, positionMs: Long? = null) {
         start.ended = true
+        start.heardAt = clock()
         log(
             "start.playing",
             listOf(
@@ -295,6 +310,9 @@ class StartTracker internal constructor(
 
     companion object {
         const val GIVE_UP_MS = 60_000L
+
+        /** A start that stops within this long of being heard was cut off. */
+        const val CUT_WITHIN_MS = 10_000L
 
         /** How often the main thread is asked for a sign of life, and for how long at most. */
         const val BEAT_MS = 25L
