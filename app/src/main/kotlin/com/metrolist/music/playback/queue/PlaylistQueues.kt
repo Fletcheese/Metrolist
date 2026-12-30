@@ -31,8 +31,16 @@ class PlaylistQueues @Inject constructor(
     private val board: QueueBoard,
     private val database: DatabaseDao,
 ) {
-    /** Songs to go on the end of [queueId] (maybe none), and what it has then seen of its playlist. */
-    data class Additions(val queueId: String, val songIds: List<String>, val seen: Set<String>)
+    /**
+     * Songs to go on the end of [queueId] (maybe none), and what it has then seen of its playlist.
+     * [heldBack]: new ids of songs it has already seen under another one ([swappedSongs]).
+     */
+    data class Additions(
+        val queueId: String,
+        val songIds: List<String>,
+        val seen: Set<String>,
+        val heldBack: List<String> = emptyList(),
+    )
 
     /** The link for library playlist [id], or for the Liked or Downloaded list. */
     suspend fun linkFor(id: String, title: String? = null): PlaylistLink = withContext(Dispatchers.IO) {
@@ -131,20 +139,43 @@ class PlaylistQueues @Inject constructor(
             if (queue.archived && seen != null) return@mapNotNull null
             val now = seenAfter(songs, seen) ?: return@mapNotNull null
             if (now == seen) return@mapNotNull null
-            Additions(queue.id, songsToAppend(songs, seen, board.songIds(queue.id)), now)
+            val new = songsToAppend(songs, seen, board.songIds(queue.id))
+            withoutSwaps(Additions(queue.id, new, now), queue.sourceKey, songs, seen)
         }
     }
 
     /**
-     * The same for one queue whose playlist this device cannot watch, given its [songs] as they are
-     * now. Called when it is played. [online]: a YouTube playlist, whose queue may lack later pages.
+     * Leaves out the songs that YouTube only gave another id. [known]: songs whose details the
+     * caller has, for those not in the database.
      */
-    suspend fun additionsFrom(queueId: String, songs: List<String>, online: Boolean): Additions? = withContext(Dispatchers.IO) {
-        if (songs.isEmpty()) return@withContext null
+    private suspend fun withoutSwaps(
+        additions: Additions,
+        key: String,
+        songs: List<String>,
+        seen: Set<String>?,
+        known: List<MediaMetadata> = emptyList(),
+    ): Additions {
+        if (seen == null || additions.songIds.isEmpty() || browseIdOf(key) == null) return additions
+        val gone = seen - songs.toSet()
+        if (gone.isEmpty()) return additions
+        val details = known.associateBy { it.id }
+        val new = additions.songIds.mapNotNull { details[it] } + database.songsInOrder(additions.songIds.filter { it !in details })
+        val swapped = swappedSongs(new, database.songsInOrder(gone.sorted()))
+        val (held, added) = additions.songIds.partition { it in swapped }
+        return additions.copy(songIds = added, heldBack = held)
+    }
+
+    /**
+     * The same for one queue whose playlist this device cannot watch, given its [songs] as they are
+     * now. Called when it is played. [link]: with a YouTube id, its queue may lack later pages.
+     */
+    suspend fun additionsFrom(queueId: String, link: PlaylistLink, playlist: List<MediaMetadata>): Additions? = withContext(Dispatchers.IO) {
+        if (playlist.isEmpty()) return@withContext null
+        val songs = playlist.map { it.id }
         val seen = board.seenPlaylistSongs(queueId)
         val inQueue = board.songIds(queueId)
-        val new = if (seen == null && online) unloadedTail(songs, inQueue) else songsToAppend(songs, seen, inQueue)
-        Additions(queueId, new, songs.toSet())
+        val new = if (seen == null && link.browseId != null) unloadedTail(songs, inQueue) else songsToAppend(songs, seen, inQueue)
+        withoutSwaps(Additions(queueId, new, songs.toSet()), link.key, songs, seen, playlist)
     }
 
     suspend fun markSeen(additions: Additions) = board.setSeenPlaylistSongs(additions.queueId, additions.seen)

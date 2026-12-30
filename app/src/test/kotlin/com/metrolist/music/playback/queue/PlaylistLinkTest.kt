@@ -1,6 +1,7 @@
 package com.metrolist.music.playback.queue
 
 import com.metrolist.music.db.entities.QueueEntity
+import com.metrolist.music.models.MediaMetadata
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +26,39 @@ class PlaylistLinkTest {
         unique: Boolean = true,
         fromPlaylist: (QueueEntity) -> Boolean = { true },
     ) = runBlocking { chooseLinkedQueue(queues, link, handArchived, unique) { fromPlaylist(it) }?.id }
+
+    // --- A song under another id ---
+
+    private fun song(id: String, title: String = "Some Song", artist: String? = "The Examples", seconds: Int = 200) =
+        MediaMetadata(id = id, title = title, artists = listOfNotNull(artist?.let { MediaMetadata.Artist(null, it) }), duration = seconds)
+
+    @Test
+    fun aSongUnderAnotherIdIsTheSameSong() {
+        assertEquals(setOf("new"), swappedSongs(listOf(song("new", " some  SONG", seconds = 203)), listOf(song("old"))))
+    }
+
+    @Test
+    fun anotherSongIsNotASwap() {
+        val old = listOf(song("old"))
+        val others =
+            listOf(
+                song("new", title = "Some Song (Live)"),
+                song("new", artist = "Somebody Else"),
+                song("new", seconds = 206),
+                // Nothing to go by: added, as before.
+                song("new", seconds = -1),
+                song("new", artist = null),
+            )
+        for (new in others) assertEquals(new.toString(), emptySet<String>(), swappedSongs(listOf(new), old))
+        assertEquals(emptySet<String>(), swappedSongs(listOf(song("new")), listOf(song("old", seconds = -1))))
+        assertEquals(emptySet<String>(), swappedSongs(listOf(song("new")), emptyList()))
+    }
+
+    @Test
+    fun eachSongThatHasGoneAccountsForOneNewOne() {
+        assertEquals(setOf("n1"), swappedSongs(listOf(song("n1"), song("n2")), listOf(song("old"))))
+        assertEquals(setOf("n1", "n2"), swappedSongs(listOf(song("n1"), song("n2")), listOf(song("o1"), song("o2"), song("o3"))))
+    }
 
     // --- One key per playlist ---
 

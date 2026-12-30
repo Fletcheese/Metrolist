@@ -8,6 +8,8 @@ package com.metrolist.music.playback.queue
 import com.metrolist.music.db.entities.AlbumEntity
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.QueueEntity
+import com.metrolist.music.models.MediaMetadata
+import kotlin.math.abs
 
 /*
  * FletchTunes (row 260): the link between a playlist and its queue. Play and Shuffle on a playlist
@@ -166,6 +168,35 @@ fun songsToAppend(playlistSongs: List<String>, seen: Set<String>?, queueSongs: C
     val inQueue = queueSongs.toHashSet()
     return playlistSongs.distinct().filter { it !in seen && it !in inQueue }
 }
+
+/**
+ * Of the songs to append ([added]), those that only stand in for one that has gone from the playlist
+ * ([gone]): YouTube now lists the same recording under another id. The queue has it already, or it
+ * was taken out by hand, so adding it would be a repeat. Same title, same artists and nearly the
+ * same length, all known on both sides; a live version or a remaster is another song. Each song that
+ * has gone accounts for one new one.
+ */
+fun swappedSongs(added: List<MediaMetadata>, gone: List<MediaMetadata>): Set<String> {
+    val left = gone.toMutableList()
+    return added.filterTo(ArrayList()) { new ->
+        val match = left.filter { it.isSameRecording(new) }.minByOrNull { abs(it.duration - new.duration) }
+        match != null && left.remove(match)
+    }.mapTo(HashSet()) { it.id }
+}
+
+private fun MediaMetadata.isSameRecording(other: MediaMetadata): Boolean =
+    duration > 0 && other.duration > 0 && abs(duration - other.duration) <= SAME_RECORDING_SECONDS &&
+        artists.isNotEmpty() && artistNames() == other.artistNames() &&
+        title.isNotBlank() && title.plain() == other.title.plain()
+
+private fun MediaMetadata.artistNames() = artists.mapTo(HashSet()) { it.name.plain() }
+
+private fun String.plain() = trim().lowercase().replace(SPACES, " ")
+
+private val SPACES = Regex("\\s+")
+
+/** Two releases of one recording differ by a few seconds of silence. */
+private const val SAME_RECORDING_SECONDS = 5
 
 /**
  * What the queue has seen of the playlist from now on. A song taken out of the playlist is

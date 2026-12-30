@@ -6514,6 +6514,16 @@ class MusicService :
             }
         }
         playlistQueues.markSeen(additions)
+        if (AppLog.enabled && (items.isNotEmpty() || additions.heldBack.isNotEmpty())) {
+            AppLog.event(
+                "queue.from_playlist",
+                "queue" to additions.queueId,
+                "added" to items.size,
+                "songs" to items.map { it.mediaId },
+                // The same songs under another YouTube id.
+                "held_back" to additions.heldBack.takeIf { it.isNotEmpty() },
+            )
+        }
     }
 
     /**
@@ -6533,7 +6543,7 @@ class MusicService :
             } else {
                 sourceItems.mapNotNull { it.metadata }
             }
-        val additions = playlistQueues.additionsFrom(queueId, songs.map { it.id }, online = browseId != null) ?: return
+        val additions = playlistQueues.additionsFrom(queueId, link, songs) ?: return
         val new = additions.songIds.toSet()
         receivePlaylistSongs(additions, songs.filter { it.id in new }.distinctBy { it.id })
     }

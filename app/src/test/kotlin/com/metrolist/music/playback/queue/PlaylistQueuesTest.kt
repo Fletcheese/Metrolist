@@ -231,6 +231,63 @@ class PlaylistQueuesTest {
         assertEquals(listOf("a", "b"), board.songIds(id))
     }
 
+    private val online = PlaylistEntity(id = "LPonline", name = "Online", browseId = "PL1")
+
+    private fun song(id: String, title: String, artist: String = "The Examples", seconds: Int = 200) =
+        MediaMetadata(id = id, title = title, artists = listOf(MediaMetadata.Artist("UC$artist", artist)), duration = seconds)
+
+    /** What a sync does: the playlist's rows are replaced by YouTube's in one go. */
+    private suspend fun syncTo(vararg songs: MediaMetadata) {
+        withContext(Dispatchers.IO) {
+            if (database.dao.playlistNames().none { it.id == online.id }) database.dao.insert(online)
+            database.dao.clearPlaylist(online.id)
+            songs.forEach { database.dao.insert(it) }
+        }
+        database.dao.addSongsToPlaylist(Playlist(online, 0, emptyList()), songs.map { it.id to null }, false)
+    }
+
+    private suspend fun startOnline(vararg songs: MediaMetadata): String {
+        val link = PlaylistLink.of(online)
+        return board.startQueue(link.key, link.title!!, songs.toList()).also { links.recordStart(it, link.key, songs.map { it.id }) }
+    }
+
+    @Test
+    fun `a song that YouTube lists under another id is not added a second time`() = runBlocking {
+        val first = song("a", "First")
+        syncTo(first, song("old", "Second Song", seconds = 149))
+        val id = startOnline(first, song("old", "Second Song", seconds = 149))
+        syncTo(first, song("new", "second  song ", seconds = 146), song("c", "Third"))
+        val additions = links.additions().single()
+        assertEquals(listOf("c"), additions.songIds)
+        passOn()
+        assertEquals(listOf("a", "old", "c"), board.songIds(id))
+        // It has been seen: a later look does not bring it back.
+        assertEquals(setOf("a", "new", "c"), board.seenPlaylistSongs(id))
+        syncTo(first, song("new", "Second Song", seconds = 146), song("c", "Third"), song("d", "Fourth"))
+        passOn()
+        assertEquals(listOf("a", "old", "c", "d"), board.songIds(id))
+    }
+
+    @Test
+    fun `another recording with the same title and artist is added`() = runBlocking {
+        val studio = song("old", "Second Song", seconds = 200)
+        syncTo(studio)
+        val id = startOnline(studio)
+        syncTo(song("live", "Second Song", seconds = 263))
+        passOn()
+        assertEquals(listOf("old", "live"), board.songIds(id))
+    }
+
+    @Test
+    fun `the same song twice in the playlist is added`() = runBlocking {
+        val old = song("old", "Second Song")
+        syncTo(old)
+        val id = startOnline(old)
+        syncTo(old, song("new", "Second Song"))
+        passOn()
+        assertEquals(listOf("old", "new"), board.songIds(id))
+    }
+
     @Test
     fun `two devices that see the same additions end with the same content`() = runBlocking {
         add(road, "a", "b")
