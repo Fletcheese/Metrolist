@@ -58,10 +58,6 @@ class StartTracker internal constructor(
 
     fun currentId(): Int? = current.get()
 
-    /** The last start, for events about what became of it. */
-    val lastId: Int?
-        @Synchronized get() = latest?.sid
-
     /** Runs [block] as part of start [sid]. */
     fun <T> within(sid: Int?, block: () -> T): T {
         val before = current.get()

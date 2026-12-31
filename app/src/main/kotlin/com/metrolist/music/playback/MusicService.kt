@@ -2073,11 +2073,14 @@ class MusicService :
                     player.seekTo(place.index, place.positionMs)
                 }
             },
-            log = { AppLog.event("focus.retry", "sid" to AppLog.starts.lastId, *it.toTypedArray()) },
+            log = { AppLog.event("focus.retry", *it.toTypedArray()) },
         )
 
-    /** The car asks to play: if something takes the sound in the first seconds, it is asked for again. */
-    fun onCarStart() = focusRetry.started()
+    /**
+     * The car asks to play: if something takes the sound in the first seconds, it is asked for again.
+     * [sid]: the request's id in the log, or null for a plain Play of what is loaded, which has none.
+     */
+    fun onCarStart(sid: Int?) = focusRetry.started(sid)
 
     private fun soundRetryObstacle(answer: (String?) -> Unit) {
         scope.launch {

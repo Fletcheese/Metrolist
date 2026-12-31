@@ -1,11 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- FletchTunes: lets the log ask Android Auto whether the phone is connected to a car (CarConnectionWatcher). -->
-    <queries>
-        <provider android:authorities="androidx.car.app.connection" />
-    </queries>
-
     <application>
         <!-- FletchTunes queue sync: adb-only setup (QueueSyncDebugReceiver). DUMP is held by the adb shell, not by apps. -->
         <receiver

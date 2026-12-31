@@ -26,6 +26,8 @@
             <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
         </intent>
         <package android:name="com.google.android.projection.gearhead" />
+        <!-- FletchTunes: whether the phone is connected to a car (CarConnection). -->
+        <provider android:authorities="androidx.car.app.connection" />
     </queries>
     <application
         android:name=".App"

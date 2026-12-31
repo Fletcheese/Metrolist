@@ -127,7 +127,7 @@ constructor(
     internal var prepareQueue: (Queue, String?, List<MediaItem>, Boolean, List<MediaItem>) -> Unit =
         { queue, title, items, shuffle, suggestions -> service.prepareSessionQueue(queue, title, items, shuffle, suggestions) }
     internal var playSingleSong: (Queue) -> Unit = { service.playQueue(it) }
-    internal var carAsksToPlay: () -> Unit = { service.onCarStart() }
+    internal var carAsksToPlay: (Int?) -> Unit = { sid -> service.onCarStart(sid) }
     internal val newEpisodes = CarNewEpisodes(database)
     internal var playLoaded: suspend () -> Unit = {
         if (service.player.mediaItemCount > 0) {
@@ -283,7 +283,7 @@ constructor(
         }
         // One command for both play and pause: a pause that comes while paused still reaches the player, which ends it.
         if (playerCommand == Player.COMMAND_PLAY_PAUSE && !session.player.playWhenReady && callerOf(session, controller).isCar) {
-            carAsksToPlay()
+            carAsksToPlay(null)
         }
         return super.onPlayerCommandRequest(session, controller, playerCommand)
     }
@@ -370,7 +370,7 @@ constructor(
             } else {
                 null
             }
-        if (isForPlayback && callerOf(mediaSession, controller).isCar) carAsksToPlay()
+        if (isForPlayback && callerOf(mediaSession, controller).isCar) carAsksToPlay(sid)
         return scope.future(AppLog.starts.carry(sid)) {
             val player = service.player
             awaitPlayerItems(RESTORE_WAIT_MS)
@@ -1141,7 +1141,7 @@ constructor(
         startPositionMs: Long,
     ): ListenableFuture<MediaItemsWithStartPosition> {
         val sid = logStart(mediaSession, controller, mediaItems)
-        if (callerOf(mediaSession, controller).isCar) carAsksToPlay()
+        if (callerOf(mediaSession, controller).isCar) carAsksToPlay(sid)
         return scope.future(Dispatchers.IO + AppLog.starts.carry(sid)) {
             try {
                 resolveMediaItems(mediaItems, startIndex, startPositionMs).also {

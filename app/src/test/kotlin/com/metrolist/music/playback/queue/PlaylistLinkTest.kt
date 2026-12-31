@@ -45,12 +45,15 @@ class PlaylistLinkTest {
                 song("new", title = "Some Song (Live)"),
                 song("new", artist = "Somebody Else"),
                 song("new", seconds = 206),
+                song("new").copy(explicit = true),
                 // Nothing to go by: added, as before.
                 song("new", seconds = -1),
                 song("new", artist = null),
             )
         for (new in others) assertEquals(new.toString(), emptySet<String>(), swappedSongs(listOf(new), old))
         assertEquals(emptySet<String>(), swappedSongs(listOf(song("new")), listOf(song("old", seconds = -1))))
+        assertEquals(emptySet<String>(), swappedSongs(listOf(song("new")), listOf(song("old").copy(explicit = true))))
+        assertEquals(setOf("new"), swappedSongs(listOf(song("new").copy(explicit = true)), listOf(song("old").copy(explicit = true))))
         assertEquals(emptySet<String>(), swappedSongs(listOf(song("new")), emptyList()))
     }
 

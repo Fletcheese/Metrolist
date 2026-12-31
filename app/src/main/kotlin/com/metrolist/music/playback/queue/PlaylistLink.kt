@@ -173,8 +173,8 @@ fun songsToAppend(playlistSongs: List<String>, seen: Set<String>?, queueSongs: C
  * Of the songs to append ([added]), those that only stand in for one that has gone from the playlist
  * ([gone]): YouTube now lists the same recording under another id. The queue has it already, or it
  * was taken out by hand, so adding it would be a repeat. Same title, same artists and nearly the
- * same length, all known on both sides; a live version or a remaster is another song. Each song that
- * has gone accounts for one new one.
+ * same length, all known on both sides, and both explicit or both not; a live version or a remaster
+ * is another song. Each song that has gone accounts for one new one.
  */
 fun swappedSongs(added: List<MediaMetadata>, gone: List<MediaMetadata>): Set<String> {
     val left = gone.toMutableList()
@@ -186,7 +186,7 @@ fun swappedSongs(added: List<MediaMetadata>, gone: List<MediaMetadata>): Set<Str
 
 private fun MediaMetadata.isSameRecording(other: MediaMetadata): Boolean =
     duration > 0 && other.duration > 0 && abs(duration - other.duration) <= SAME_RECORDING_SECONDS &&
-        artists.isNotEmpty() && artistNames() == other.artistNames() &&
+        explicit == other.explicit && artists.isNotEmpty() && artistNames() == other.artistNames() &&
         title.isNotBlank() && title.plain() == other.title.plain()
 
 private fun MediaMetadata.artistNames() = artists.mapTo(HashSet()) { it.name.plain() }

@@ -29,7 +29,7 @@ class FocusRetry(
 
     data class Place(val song: String?, val index: Int, val positionMs: Long)
 
-    private class Start(val at: Long) {
+    private class Start(val at: Long, val sid: Int?) {
         var tries = 0
 
         /** Where he was when the sound first went. */
@@ -45,10 +45,10 @@ class FocusRetry(
     /** While this class itself plays or moves the player. */
     private var own = false
 
-    /** The car asks to play: a new window. */
-    fun started() {
+    /** The car asks to play: a new window. [sid]: that start in the log, if it is one. */
+    fun started(sid: Int?) {
         stop("another_start")
-        start = Start(clock())
+        start = Start(clock(), sid)
     }
 
     /** Something took the sound for good, and the app has just paused at [place]. */
@@ -117,7 +117,7 @@ class FocusRetry(
         now.tries++
         now.waiting = false
         val answer = ask()
-        log(listOf("try" to now.tries, "after_ms" to clock() - now.at, "result" to answer.logged))
+        log(listOf("sid" to now.sid, "try" to now.tries, "after_ms" to clock() - now.at, "result" to answer.logged))
         if (answer != Answer.GRANTED) {
             next(now)
             return
@@ -136,7 +136,7 @@ class FocusRetry(
     }
 
     private fun logStopped(now: Start, why: String) =
-        log(listOf("try" to now.tries, "after_ms" to clock() - now.at, "result" to "stopped", "why" to why))
+        log(listOf("sid" to now.sid, "try" to now.tries, "after_ms" to clock() - now.at, "result" to "stopped", "why" to why))
 
     companion object {
         const val WINDOW_MS = 10_000L

@@ -59,7 +59,7 @@ class FocusRetryTest {
 
     @Test
     fun `the sound given and taken away again is asked for twice, and the place stays`() {
-        retry.started()
+        retry.started(7)
         // Loading: the car's own Play.
         retry.played()
         lostAt(4_000, positionMs = 90_000)
@@ -74,8 +74,22 @@ class FocusRetryTest {
     }
 
     @Test
+    fun `the log names the start that asked, and none for a plain Play`() {
+        for (sid in listOf(12, null)) {
+            events.clear()
+            timers.clear()
+            clock = begun
+            answer = Answer.REFUSED
+            retry.started(sid)
+            lostAt(1_000)
+            runUntil(60_000)
+            assertEquals(listOf(sid, sid, sid), events.map { it.getValue("sid") })
+        }
+    }
+
+    @Test
     fun `a try that lasts ends it`() {
-        retry.started()
+        retry.started(7)
         lostAt(2_000)
         lostAt(30_000, positionMs = 118_000)
         runUntil(60_000)
@@ -91,7 +105,7 @@ class FocusRetryTest {
             timers.clear()
             clock = begun
             answer = no
-            retry.started()
+            retry.started(7)
             lostAt(1_000)
             runUntil(60_000)
             assertEquals(listOf("ask 2000", "ask 4000"), done)
@@ -102,7 +116,7 @@ class FocusRetryTest {
     @Test
     fun `granted after a refusal plays`() {
         answer = Answer.REFUSED
-        retry.started()
+        retry.started(7)
         lostAt(1_000)
         runUntil(2_500)
         answer = Answer.GRANTED
@@ -112,12 +126,12 @@ class FocusRetryTest {
 
     @Test
     fun `nothing is asked after the window`() {
-        retry.started()
+        retry.started(7)
         lostAt(9_001)
         runUntil(60_000)
         assertTrue(done.isEmpty())
         assertEquals("stopped" to "window_over", result())
-        retry.started()
+        retry.started(7)
         lostAt(60_000 + 9_000)
         runUntil(120_000)
         assertEquals(listOf("ask 70000", "play"), done)
@@ -145,7 +159,7 @@ class FocusRetryTest {
             timers.clear()
             obstacle = null
             clock = begun
-            retry.started()
+            retry.started(7)
             lostAt(3_000)
             end()
             lostAt(9_500)
@@ -161,7 +175,7 @@ class FocusRetryTest {
             done.clear()
             timers.clear()
             clock = begun
-            retry.started()
+            retry.started(7)
             lostAt(1_000)
             runUntil(3_000)
             end()
@@ -173,13 +187,13 @@ class FocusRetryTest {
 
     @Test
     fun `a pause during the start itself ends it, a skip does not`() {
-        retry.started()
+        retry.started(7)
         runUntil(1_000)
         moved()
         lostAt(2_000)
         runUntil(3_500)
         assertEquals(listOf("ask 3000", "play"), done)
-        retry.started()
+        retry.started(7)
         retry.stop("paused")
         lostAt(4_000)
         runUntil(60_000)
@@ -190,7 +204,7 @@ class FocusRetryTest {
     fun `an answer about the car that comes after a pause or the window is ignored`() {
         val replies = mutableListOf<(String?) -> Unit>()
         held = replies
-        retry.started()
+        retry.started(7)
         lostAt(1_000)
         runUntil(2_100)
         retry.stop("paused")
@@ -198,7 +212,7 @@ class FocusRetryTest {
         assertTrue(done.isEmpty())
         clock = begun
         replies.clear()
-        retry.started()
+        retry.started(7)
         lostAt(9_000)
         runUntil(10_200)
         replies.single()(null)
@@ -208,9 +222,9 @@ class FocusRetryTest {
 
     @Test
     fun `a new start from the car opens a new window`() {
-        retry.started()
+        retry.started(7)
         lostAt(1_000)
-        retry.started()
+        retry.started(7)
         retry.played()
         runUntil(4_000)
         assertTrue(done.isEmpty())

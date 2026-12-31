@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
@@ -427,6 +429,88 @@ class CarRequestsTest {
     }
 
     /** What reaches the log from here on. */
+    // What arms FocusRetry. The caller is told apart by a real session, so these use one.
+
+    @Test
+    fun `a song picked in the car arms the retry with its log id`() {
+        val log = recordLog()
+        withSession { session ->
+            assertTrue(await(callback.onSetMediaItems(session, car, mutableListOf(voiceRequest("")), C.INDEX_UNSET, C.TIME_UNSET)))
+            assertEquals(listOf(loggedStart(log)), armed)
+            assertTrue(await(callback.onSetMediaItems(session, headset, mutableListOf(voiceRequest("")), C.INDEX_UNSET, C.TIME_UNSET)))
+            assertEquals(1, armed.size)
+        }
+    }
+
+    @Test
+    fun `the car resuming with nothing loaded arms the retry with its log id`() {
+        val log = recordLog()
+        withSession { session ->
+            // Only asks what could be resumed.
+            callback.onPlaybackResumption(session, car, false)
+            callback.onPlaybackResumption(session, headset, true)
+            assertEquals(emptyList<Int?>(), armed)
+            callback.onPlaybackResumption(session, car, true)
+            assertEquals(listOf(loggedStart(log)), armed)
+        }
+    }
+
+    @Test
+    fun `Play from the car with a queue loaded arms the retry without a log id`() {
+        withSession { session ->
+            callback.onPlayerCommandRequest(session, headset, Player.COMMAND_PLAY_PAUSE)
+            callback.onPlayerCommandRequest(session, car, Player.COMMAND_SEEK_TO_NEXT)
+            assertEquals(emptyList<Int?>(), armed)
+            callback.onPlayerCommandRequest(session, car, Player.COMMAND_PLAY_PAUSE)
+            assertEquals(listOf<Int?>(null), armed)
+        }
+        armed.clear()
+        // The same command while it plays is a pause.
+        withSession(playing = true) { session ->
+            callback.onPlayerCommandRequest(session, car, Player.COMMAND_PLAY_PAUSE)
+            assertEquals(emptyList<Int?>(), armed)
+        }
+    }
+
+    private val armed = mutableListOf<Int?>()
+    private val car = controller("com.google.android.projection.gearhead")
+    private val headset = controller("com.android.bluetooth")
+
+    private fun controller(packageName: String): MediaSession.ControllerInfo =
+        MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            packageName,
+            /* pid = */ 1,
+            /* uid = */ 1,
+            /* libraryVersion = */ 0,
+            /* interfaceVersion = */ 0,
+            /* trusted = */ true,
+            /* connectionHints = */ Bundle.EMPTY,
+            /* isPackageNameVerified = */ true,
+        )
+
+    /** The id of the last start in [log]. */
+    private fun loggedStart(log: List<Pair<String, Map<String, Any?>>>) =
+        log.last { it.first == "start.request" }.second.getValue("sid")
+
+    /** A session on a player that does nothing, for [block], which must not need the service. */
+    private fun withSession(playing: Boolean = false, block: (MediaSession) -> Unit) {
+        callback.carAsksToPlay = { armed += it }
+        val player =
+            object : SimpleBasePlayer(Looper.getMainLooper()) {
+                override fun getState(): State =
+                    State.Builder()
+                        .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
+                        .setPlayWhenReady(playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                        .build()
+            }
+        val session = MediaSession.Builder(ApplicationProvider.getApplicationContext(), player).setId("test").build()
+        try {
+            block(session)
+        } finally {
+            session.release()
+        }
+    }
+
     private fun recordLog(): List<Pair<String, Map<String, Any?>>> {
         // A start left open by an earlier test would be logged as replaced.
         AppLog.sink = AppLog.Sink { _, _ -> }
