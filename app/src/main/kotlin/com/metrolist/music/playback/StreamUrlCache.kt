@@ -16,6 +16,8 @@ internal data class CachedStreamUrl(
     val requireBoundedRange: Boolean = false,
     val rangeChunkSizeBytes: Long = 0L,
     val useRangeChunks: Boolean = false,
+    /** Which file of the song the address is of. */
+    val file: FileId? = null,
 )
 
 internal fun DataSpec.withResolvedStream(stream: CachedStreamUrl): DataSpec {
@@ -81,6 +83,7 @@ internal class StreamUrlCache(
         requireBoundedRange: Boolean = false,
         rangeChunkSizeBytes: Long = 0L,
         useRangeChunks: Boolean = false,
+        file: FileId? = null,
         expectedGeneration: Long = generation(mediaId),
     ): Boolean {
         val now = currentTimeMillis()
@@ -101,6 +104,7 @@ internal class StreamUrlCache(
                             requireBoundedRange = requireBoundedRange,
                             rangeChunkSizeBytes = rangeChunkSizeBytes,
                             useRangeChunks = useRangeChunks,
+                            file = file,
                         ),
                     expiresAtMillis = expiresAtMillis,
                 )

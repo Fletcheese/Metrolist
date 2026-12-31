@@ -62,7 +62,6 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
@@ -882,6 +881,9 @@ class MusicService :
     // onPlaybackStateChanged's STATE_READY branch) rather than at the instant it reaches
     // STATE_READY, which media3's own StuckPlayerDetector can immediately undo 10s later.
     private var retryResetJob: Job? = null
+
+    /** Songs opened again because their file changed: counted apart from other errors. */
+    private val fileChanges = Tries(3)
     private var initialBufferRecoveryJob: Job? = null
     private var initialBufferRecoveryAttemptedMediaId: String? = null
     // True only when stopOnError() paused playback purely because of a network outage
@@ -4625,6 +4627,27 @@ class MusicService :
         fun recovering(how: String) =
             AppLog.event("play.recovery", "song" to mediaId, "how" to how, "try" to mediaId?.let { currentMediaIdRetryCount[it] }, "error" to errorKinds(error))
 
+        // Before anything is cleared or counted: the new file's address is saved, and the song it
+        // happened to need not be the one playing.
+        val changed = fileChangeIn(error)
+        if (changed != null) {
+            if (fileChanges.again(changed.key)) {
+                recovering("file_changed")
+                // Opens the song again where it is.
+                player.prepare()
+            } else {
+                recovering("gave_up")
+                if (mediaId != null && isOfSong(changed.key, mediaId, adFreeSource.pinnedSwap(mediaId)?.cacheKey)) {
+                    markSongAsFailed(mediaId)
+                    handleFinalFailure()
+                } else {
+                    // The next song's fault: the one playing keeps its place.
+                    stopOnError()
+                }
+            }
+            return
+        }
+
         if (mediaId != null && handleAdFreeUploadError(mediaId, error)) {
             recovering("upload")
             return
@@ -4765,6 +4788,8 @@ class MusicService :
     private fun resetRetryCount(mediaId: String) {
         currentMediaIdRetryCount.remove(mediaId)
         recentlyFailedSongs.remove(mediaId)
+        fileChanges.reset(mediaId)
+        adFreeSource.pinnedSwap(mediaId)?.let { fileChanges.reset(it.cacheKey) }
     }
 
     /**
@@ -5136,33 +5161,37 @@ class MusicService :
         }
     }
 
-    private fun createCacheDataSource(): CacheDataSource.Factory =
+    /** The player cache and the network. */
+    private fun createStreamDataSource(): CacheDataSource.Factory =
+        CacheDataSource
+            .Factory()
+            .setCache(playerCache)
+            .setUpstreamDataSourceFactory(
+                DefaultDataSource.Factory(
+                    this,
+                    OkHttpDataSource.Factory(
+                        OkHttpClient
+                            .Builder()
+                            .proxy(YouTube.proxy)
+                            .proxyAuthenticator { _, response ->
+                                YouTube.proxyAuth?.let { auth ->
+                                    response.request
+                                        .newBuilder()
+                                        .header("Proxy-Authorization", auth)
+                                        .build()
+                                } ?: response.request
+                            }.build(),
+                    ),
+                ),
+            )
+
+    /** [stream] behind what is downloaded. */
+    private fun createCacheDataSource(stream: CacheDataSource.Factory): CacheDataSource.Factory =
         CacheDataSource
             .Factory()
             .setCache(downloadCache)
-            .setUpstreamDataSourceFactory(
-                CacheDataSource
-                    .Factory()
-                    .setCache(playerCache)
-                    .setUpstreamDataSourceFactory(
-                        DefaultDataSource.Factory(
-                            this,
-                            OkHttpDataSource.Factory(
-                                OkHttpClient
-                                    .Builder()
-                                    .proxy(YouTube.proxy)
-                                    .proxyAuthenticator { _, response ->
-                                        YouTube.proxyAuth?.let { auth ->
-                                            response.request
-                                                .newBuilder()
-                                                .header("Proxy-Authorization", auth)
-                                                .build()
-                                        } ?: response.request
-                                    }.build(),
-                            ),
-                        ),
-                    ),
-            ).setCacheWriteDataSinkFactory(null)
+            .setUpstreamDataSourceFactory(stream)
+            .setCacheWriteDataSinkFactory(null)
             .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
 
     private var isSilenceSkipping = false
@@ -5447,11 +5476,13 @@ class MusicService :
         normalizationProcessor: VolumeNormalizationAudioProcessor,
         playerProvider: () -> ExoPlayer?,
     ): DataSource.Factory {
-        return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
+        val stream = createStreamDataSource()
+        val downloads = createCacheDataSource(stream)
+        fun resolve(dataSpec: DataSpec, opened: OpenedFile): Source {
             val mediaId = dataSpec.key ?: error("No media id")
             val opening = Opening(mediaId, dataSpec.position, AppLog.starts) { SystemClock.elapsedRealtime() }
             // Row 258: a feed episode with a confident channel-upload match plays the upload.
-            resolveAdFreeUpload(dataSpec, mediaId, normalizationProcessor, playerProvider, opening)?.let { return@Factory it }
+            resolveAdFreeUpload(dataSpec, mediaId, normalizationProcessor, playerProvider, opening, opened)?.let { return Source(it) }
             val storedFormat =
                 recentFormats[mediaId]
                     ?: opening.part("format") { runBlocking(Dispatchers.IO) { database.format(mediaId).first() } }
@@ -5470,51 +5501,52 @@ class MusicService :
                 itag: Int? = storedFormat?.itag,
                 type: String? = storedFormat?.mimeType,
                 length: Long? = storedFormat?.contentLength,
-            ) = streamFile(itag, type, length, hadLength = ContentMetadata.getContentLength(playerCache.getContentMetadata(mediaId)))
+            ): List<Pair<String, Any?>> {
+                val cached = songFiles.cached(mediaId)
+                return streamFile(itag, type, length, cached?.itag, cached?.type, cached?.length ?: songFiles.cachedLength(mediaId))
+            }
+
+            /** Reads from [stream]'s address, together with cached and downloaded bytes of the same file only. */
+            fun from(stream: CachedStreamUrl): Source {
+                val file = checkNotNull(stream.file)
+                songFiles.useAddress(mediaId, dataSpec.position, file, opened)
+                return Source(dataSpec.withResolvedStream(stream), downloads = songFiles.downloadFits(mediaId, file))
+            }
 
             val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
 
             if (!shouldBypassCache) {
                 val usePlayerCache = opening.part("settings") { dataStore.get(EnableSongCacheKey, true) }
 
-                val contentLength =
-                    storedFormat?.contentLength
-                        ?: opening
-                            .part("downloads") { ContentMetadata.getContentLength(downloadCache.getContentMetadata(mediaId)) }
-                            .takeIf { it > 0L }
-                val requiredLength =
-                    when {
-                        dataSpec.length >= 0 -> dataSpec.length
-                        contentLength != null -> (contentLength - dataSpec.position).coerceAtLeast(1)
-                        else -> CHUNK_LENGTH // contentLength unknown yet — fall back to old probe size
-                    }
-
                 // Row 258: publisher audio is stored as MP3; YouTube's streams are Opus or AAC.
                 val cachedSource =
                     if (storedFormat?.mimeType == "audio/mpeg") EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE
-                if (opening.part("downloads") { downloadCache.isCached(mediaId, dataSpec.position, requiredLength) }) {
+                if (opening.part("downloads") {
+                        songFiles.readDownload(mediaId, dataSpec.position, storedFormat, opened, completed = isDownloadedForOffline(mediaId))
+                    }
+                ) {
                     opening.answered("download", file = fileInLog())
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
-                    return@Factory dataSpec
+                    return Source(dataSpec, downloads = true)
                 }
 
-                if (usePlayerCache && opening.part("cache") { playerCache.isCached(mediaId, dataSpec.position, requiredLength) }) {
+                if (usePlayerCache && opening.part("cache") { songFiles.readCached(mediaId, dataSpec.position, storedFormat, opened) }) {
                     opening.answered("cache", file = fileInLog())
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
-                    return@Factory dataSpec
+                    return Source(dataSpec)
                 }
 
                 songUrlCache[mediaId]?.let { cachedStream ->
-                    opening.answered("saved_address", client = cachedStream.clientName, file = fileInLog())
+                    opening.answered("saved_address", client = cachedStream.clientName, file = cachedStream.file.let { fileInLog(it?.itag, it?.type, it?.length) })
                     recoverSongDeduped(mediaId)
                     currentStreamClient.value = cachedStream.clientName
                     recordAudioSource(
                         mediaId,
                         if (cachedStream.clientName == InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT) EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE,
                     )
-                    return@Factory dataSpec.withResolvedStream(cachedStream)
+                    return from(cachedStream)
                 }
             } else {
                 Timber.tag(TAG).i("BYPASSING CACHE for $mediaId due to quality change")
@@ -5639,6 +5671,14 @@ class MusicService :
                 }
 
                 val streamUrl = nonNullPlayback.streamUrl
+                val file =
+                    FileId.offered(
+                        format.itag,
+                        format.mimeType,
+                        contentLength,
+                        streamUrl,
+                        publisher = nonNullPlayback.streamClient == InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT,
+                    )
                 currentStreamClient.value = nonNullPlayback.streamClient
                 recordAudioSource(
                     mediaId,
@@ -5654,10 +5694,12 @@ class MusicService :
                     requireBoundedRange = nonNullPlayback.requireBoundedRange,
                     rangeChunkSizeBytes = nonNullPlayback.rangeChunkSizeBytes,
                     useRangeChunks = nonNullPlayback.useRangeChunks,
+                    file = file,
                     expectedGeneration = cacheGeneration,
                 )
 
-                return@Factory dataSpec.withResolvedStream(
+                // The address is saved by now: if the song has to be opened again, that is what it finds.
+                return from(
                     CachedStreamUrl(
                         url = streamUrl,
                         requestHeaders = nonNullPlayback.streamHeaders,
@@ -5665,11 +5707,15 @@ class MusicService :
                         requireBoundedRange = nonNullPlayback.requireBoundedRange,
                         rangeChunkSizeBytes = nonNullPlayback.rangeChunkSizeBytes,
                         useRangeChunks = nonNullPlayback.useRangeChunks,
+                        file = file,
                     ),
                 )
             }
         }
+        return DataSource.Factory { OneFileDataSource(downloads.createDataSource(), stream.createDataSource(), ::resolve) }
     }
+
+    private val songFiles by lazy { SongFiles(playerCache, downloadCache) }
 
     /** Formats just looked up, for the second opening of a start in the middle of a song. */
     private val recentFormats = RecentFormats({ SystemClock.elapsedRealtime() })
@@ -5695,6 +5741,7 @@ class MusicService :
         normalizationProcessor: VolumeNormalizationAudioProcessor,
         playerProvider: () -> ExoPlayer?,
         opening: Opening,
+        opened: OpenedFile,
     ): DataSpec? {
         val swap: AdFreeSwap =
             when {
@@ -5713,11 +5760,11 @@ class MusicService :
             adFreeLoudness[key]?.let { (loudness, perceptual) ->
                 applyAudioNormalizationBeforePlayback(normalizationProcessor, playerProvider, mediaId, loudness, perceptual)
             }
+            stream?.let { songFiles.useAddress(key, dataSpec.position, checkNotNull(it.file), opened) }
             return stream?.let { keyed.withResolvedStream(it) } ?: keyed
         }
 
-        val requiredLength = if (dataSpec.length >= 0) dataSpec.length else CHUNK_LENGTH
-        if (dataStore.get(EnableSongCacheKey, true) && playerCache.isCached(key, dataSpec.position, requiredLength)) {
+        if (dataStore.get(EnableSongCacheKey, true) && songFiles.readCached(key, dataSpec.position, stored = null, opened = opened)) {
             opening.answered("upload_cache")
             return ready(null)
         }
@@ -5749,6 +5796,7 @@ class MusicService :
                     null,
                     PlaybackException.ERROR_CODE_REMOTE_ERROR,
                 )
+        val file = playback.format.let { FileId.offered(it.itag, it.mimeType, it.contentLength, playback.streamUrl) }
         adFreeLoudness[key] = playback.audioConfig?.loudnessDb to playback.audioConfig?.perceptualLoudnessDb
         songUrlCache.put(
             mediaId = key,
@@ -5759,6 +5807,7 @@ class MusicService :
             requireBoundedRange = playback.requireBoundedRange,
             rangeChunkSizeBytes = playback.rangeChunkSizeBytes,
             useRangeChunks = playback.useRangeChunks,
+            file = file,
             expectedGeneration = cacheGeneration,
         )
         return ready(
@@ -5769,6 +5818,7 @@ class MusicService :
                 requireBoundedRange = playback.requireBoundedRange,
                 rangeChunkSizeBytes = playback.rangeChunkSizeBytes,
                 useRangeChunks = playback.useRangeChunks,
+                file = file,
             ),
         )
     }
@@ -8096,7 +8146,6 @@ class MusicService :
         const val CHANNEL_ID = "music_channel_01"
         const val NOTIFICATION_ID = 888
         const val ERROR_CODE_NO_STREAM = 1000001
-        const val CHUNK_LENGTH = 512 * 1024L
 
         // FletchTunes: Discord Rich Presence is off for good, whatever the saved setting says.
         // It woke the service every 5 s to poll.

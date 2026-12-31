@@ -20,6 +20,16 @@ class StreamUrlCacheTest {
     }
 
     @Test
+    fun `the address tells which file it is of`() {
+        val cache = StreamUrlCache(currentTimeMillis = { 1_000L })
+        val file = FileId.offered(1, "audio/made-up", 5_000, "https://example.com/stream")
+
+        cache.put("song", "https://example.com/stream", emptyMap(), "WEB_REMIX", expiresInSeconds = 10, file = file)
+
+        assertEquals(file, cache["song"]?.file)
+    }
+
+    @Test
     fun `entry is evicted at expiry boundary`() {
         var now = 1_000L
         val cache = StreamUrlCache(currentTimeMillis = { now })
