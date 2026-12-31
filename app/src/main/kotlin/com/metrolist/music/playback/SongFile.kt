@@ -231,4 +231,6 @@ internal class Tries(private val limit: Int) {
     fun reset(key: String) {
         made.remove(key)
     }
+
+    fun clear() = made.clear()
 }

@@ -695,7 +695,7 @@ class MusicService :
                             val target = skipper.onTick(current.currentPosition, duration, current.isPlaying)
                             if (target != null && !isListenTogetherGuest()) {
                                 Timber.tag(TAG).i("SponsorBlock: skipping ${metadata.id} from ${current.currentPosition} to $target")
-                                current.seekTo(target)
+                                moveByApp { current.seekTo(target) }
                                 Toast.makeText(this@MusicService, sponsorBlockSkippedText(segments.categoriesSkippedTo(target)), Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -1774,7 +1774,10 @@ class MusicService :
         scope.launch {
             while (isActive) {
                 delay(10.seconds)
-                if (player.isPlaying) recordActiveQueuePlayback()
+                if (player.isPlaying) {
+                    heldPlace.listened(10_000)
+                    recordActiveQueuePlayback()
+                }
             }
         }
 
@@ -2074,7 +2077,7 @@ class MusicService :
             play = { becauseOfSound("asked_again") { player.play() } },
             putBack = { place ->
                 if (player.currentMediaItemIndex == place.index && player.currentMediaItem?.mediaId == place.song) {
-                    player.seekTo(place.index, place.positionMs)
+                    moveByApp { player.seekTo(place.index, place.positionMs) }
                 }
             },
             log = { AppLog.event("focus.retry", *it.toTypedArray()) },
@@ -3707,15 +3710,17 @@ class MusicService :
     /**
      * Save podcast episode playback position to database.
      * Only saves if the item is an episode and position is meaningful (> 3 seconds).
+     * [positionMs]: the real place; one held after an error ([HeldPlace]) is saved instead.
      */
     private fun saveEpisodePosition(
         episodeId: String,
         positionMs: Long,
     ) {
-        if (positionMs < EPISODE_PLACE_MIN_MS) return // Don't save if less than 3 seconds played
+        val placeMs = heldPlace.toSave(episodeId, positionMs) ?: return
+        if (placeMs < EPISODE_PLACE_MIN_MS) return // Don't save if less than 3 seconds played
         scope.launch(Dispatchers.IO + SilentHandler) {
-            database.updatePlaybackPosition(episodeId, positionMs)
-            Timber.tag(TAG).d("Saved episode position: $episodeId at ${positionMs}ms")
+            database.updatePlaybackPosition(episodeId, placeMs)
+            Timber.tag(TAG).d("Saved episode position: $episodeId at ${placeMs}ms")
         }
     }
 
@@ -3770,6 +3775,30 @@ class MusicService :
         }
     }
 
+    private val heldPlace = HeldPlace()
+
+    /** Songs with a 416 that were opened again at the same place. */
+    private val rangeErrors = Tries(1)
+
+    /** True while the app moves within a song for a reason of its own, which does not end a [heldPlace]. */
+    private var movingByApp = false
+
+    private inline fun moveByApp(seek: () -> Unit) {
+        movingByApp = true
+        try {
+            seek()
+        } finally {
+            movingByApp = false
+        }
+    }
+
+    /** Where the player is, for saving in player time: the held place, if there is one. */
+    private fun playerPlaceToSave(): Long {
+        val mediaId = player.currentMediaItem?.mediaId
+        val held = heldPlace.of(mediaId) ?: return player.currentPosition
+        return mediaId?.let { adFreeSource.pinnedSwap(it) }?.toUpload(held) ?: held
+    }
+
     /**
      * Resumes an episode from the same merged position its listened marker shows: the furthest of
      * the locally saved position and YouTube's playbackProgress (remembered from the list it was
@@ -3805,6 +3834,7 @@ class MusicService :
                 // It was started there: a jump to the same place would open the audio again.
                 if (EpisodeStart.isAt(player.currentPosition, seekTo)) return@withContext
                 placedStart = episodeId to seekTo
+                heldPlace.end()
                 putPlaceBack { player.seekTo(seekTo) }
                 Timber.tag(TAG).d("Restored episode position: $episodeId to ${target}ms of ${durationMs}ms, ${seekTo}ms in the player ($start)")
             }
@@ -3928,6 +3958,9 @@ class MusicService :
                 applicationScope.launch { sweepPlayed("playback moved on") }
             }
         }
+        // Only now: what is saved for the song just left is its held place.
+        heldPlace.end()
+        rangeErrors.clear()
         episodeLeft = null
         previousEpisodeId = null
         previousEpisodePosition = 0L
@@ -4653,6 +4686,20 @@ class MusicService :
             return
         }
 
+        // The next song's 416, found while this one plays: only the next one's bytes are at fault.
+        val rangeKey = rangeErrorOf(error)?.key
+        if (mediaId != null && rangeKey != null && !isOfSong(rangeKey, mediaId, adFreeSource.pinnedSwap(mediaId)?.cacheKey)) {
+            performAggressiveCacheClear(rangeKey)
+            if (fileChanges.again(rangeKey)) {
+                recovering("range_next")
+                player.prepare()
+            } else {
+                recovering("gave_up")
+                stopOnError()
+            }
+            return
+        }
+
         if (mediaId != null && hasExceededRetryLimit(mediaId)) {
             Timber.tag(TAG).w("Song $mediaId has exceeded retry limit, skipping")
             recovering("gave_up")
@@ -4788,6 +4835,7 @@ class MusicService :
     private fun resetRetryCount(mediaId: String) {
         currentMediaIdRetryCount.remove(mediaId)
         recentlyFailedSongs.remove(mediaId)
+        rangeErrors.reset(mediaId)
         fileChanges.reset(mediaId)
         adFreeSource.pinnedSwap(mediaId)?.let { fileChanges.reset(it.cacheKey) }
     }
@@ -4898,6 +4946,7 @@ class MusicService :
 
         incrementRetryCount(mediaId)
         val placeMs = player.currentPosition
+        val first = rangeErrors.again(mediaId)
 
         retryJob?.cancel()
         retryJob =
@@ -4906,14 +4955,21 @@ class MusicService :
 
                 delay(RETRY_DELAY_MS)
 
-                // Force re-prepare from position 0 to avoid range issues
-                val currentIndex = player.currentMediaItemIndex
-                // Not a move the user made, so a paused song keeps its saved place.
-                putPlaceBack { player.seekTo(currentIndex, 0) }
+                val fromStart = !first && !movedSince(placeMs, player.currentPosition)
+                if (fromStart) {
+                    if (player.currentMediaItem?.metadata?.isEpisode == true) {
+                        val held = storedPosition(mediaId, placeMs)
+                        heldPlace.hold(mediaId, held)
+                        saveEpisodePosition(mediaId, held)
+                    }
+                    // Not a move the user made, so a paused song keeps its saved place.
+                    putPlaceBack { player.seekTo(player.currentMediaItemIndex, 0) }
+                }
                 player.prepare()
-                logRangeError(mediaId, error, placeMs, 0L)
+                val toMs = player.currentPosition
+                logRangeError(mediaId, error, placeMs, toMs)
 
-                Timber.tag(TAG).d("Retrying playback for $mediaId after 416 error (from position 0)")
+                Timber.tag(TAG).d("Retrying playback for $mediaId after 416 error (from ${toMs}ms)")
             }
     }
 
@@ -5846,7 +5902,7 @@ class MusicService :
             recordAudioSource(mediaId, null)
             val feedPosition = swap.toFeed(uploadPosition)
             Timber.tag(TAG).w("Ad-free upload ${swap.videoId} failed again; $mediaId plays the feed from ${feedPosition}ms")
-            player.seekTo(index, feedPosition)
+            moveByApp { player.seekTo(index, feedPosition) }
         }
         player.prepare()
         return true
@@ -6329,7 +6385,7 @@ class MusicService :
             val current = player.currentMediaItem?.takeIf { it.mediaId == episodeId }
             val positionMs =
                 if (current != null) {
-                    storedPosition(episodeId, player.currentPosition)
+                    storedPosition(episodeId, player.currentPosition).let { heldPlace.toSave(episodeId, it) ?: it }
                 } else {
                     withContext(Dispatchers.IO) { database.getPlaybackPosition(episodeId) }
                 }
@@ -6790,7 +6846,9 @@ class MusicService :
         val items = order.mapNotNull { player.getMediaItemAt(it).metadata }
         if (items.isEmpty() || items.size != order.size) return
         val index = order.indexOf(player.currentMediaItemIndex).coerceAtLeast(0)
-        val positionMs = storedPosition(player.currentMediaItem?.mediaId, player.currentPosition.coerceAtLeast(0L))
+        val songId = player.currentMediaItem?.mediaId
+        val realMs = storedPosition(songId, player.currentPosition.coerceAtLeast(0L))
+        val positionMs = heldPlace.toSave(songId, realMs) ?: realMs
         // For a shuffled queue, also each song's place in the real order, so resuming it later
         // keeps both the real order and this exact shuffle order (FletchTunes).
         val shuffled = player.shuffleModeEnabled
@@ -6962,6 +7020,8 @@ class MusicService :
         // Detach first, so playQueue() does not save the player's old copy over the synced one.
         activeQueueBoardId = null
         queueBoard.reloadDone(id)
+        // The synced copy has the newest place, also for the episode playing now.
+        heldPlace.outdate()
         syncedReloadEpisodeId = songs[queue.currentIndex.coerceIn(0, songs.size - 1)].id
         playQueue(
             ListQueue(
@@ -7010,7 +7070,7 @@ class MusicService :
         val index = playOrderIndices().indexOf(player.currentMediaItemIndex)
         if (index < 0) return
         val songId = player.currentMediaItem?.mediaId
-        val positionMs = storedPosition(songId, player.currentPosition.coerceAtLeast(0L))
+        val positionMs = heldPlace.toSave(songId, storedPosition(songId, player.currentPosition.coerceAtLeast(0L))) ?: return
         enqueueBoardWrite {
             runCatching { queueBoard.recordPlaybackState(id, index, songId, positionMs) }
                 .onFailure { Timber.tag(TAG).e(it, "Failed to record queue playback state") }
@@ -7054,7 +7114,7 @@ class MusicService :
                             .filterIndexed { i, _ -> i != pendingIndex }
                             .mapNotNull { it.metadata },
                     mediaItemIndex = if (pendingIndex in 0 until currentIndex) currentIndex - 1 else currentIndex,
-                    position = player.currentPosition,
+                    position = playerPlaceToSave(),
                 )
 
             val persistAutomix =
@@ -7102,7 +7162,7 @@ class MusicService :
             repeatMode = player.repeatMode,
             shuffleModeEnabled = player.shuffleModeEnabled,
             volume = playerVolume.value,
-            currentPosition = player.currentPosition,
+            currentPosition = playerPlaceToSave(),
             currentMediaItemIndex = player.currentMediaItemIndex,
             playbackState = player.playbackState,
         )
@@ -7244,10 +7304,10 @@ class MusicService :
 
         val currentMetadata = player.currentMediaItem?.metadata
         // Not the first seconds: the saved place may not have been sought to yet.
-        if (currentMetadata?.isEpisode == true && player.currentPosition >= EpisodeProgress.MIN_SAVED_POSITION_MS) {
-            runBlocking(Dispatchers.IO) {
-                database.updatePlaybackPosition(currentMetadata.id, storedPosition(currentMetadata.id, player.currentPosition))
-            }
+        val heldMs = heldPlace.of(currentMetadata?.id)
+        if (currentMetadata?.isEpisode == true && (heldMs != null || player.currentPosition >= EpisodeProgress.MIN_SAVED_POSITION_MS)) {
+            val placeMs = heldMs ?: storedPosition(currentMetadata.id, player.currentPosition)
+            runBlocking(Dispatchers.IO) { database.updatePlaybackPosition(currentMetadata.id, placeMs) }
         }
 
         try {
@@ -7875,6 +7935,11 @@ class MusicService :
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
             focusRetry.controlled("moved")
             scheduleCrossfade()
+        }
+        if (reason == Player.DISCONTINUITY_REASON_SEEK && oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
+            !puttingPlaceBack && !isSilenceSkipping && !movingByApp
+        ) {
+            heldPlace.moved(oldPosition.positionMs, newPosition.positionMs)
         }
         // A pause saves the place and the 10 s timer only runs while playing, so nothing else saves this one.
         if (!puttingPlaceBack && !isSilenceSkipping &&
