@@ -38,7 +38,7 @@ class StallTrackerTest {
         net = "wifi"
         playing()
         assertEquals(
-            "play.stall" to mapOf("n" to 1, "song" to "song1", "at_ms" to 90_000L, "ms" to 2_500L, "net" to "cell", "net_now" to "wifi", "result" to "resumed"),
+            "play.stall" to mapOf("stall" to 1, "song" to "song1", "at_ms" to 90_000L, "ms" to 2_500L, "net" to "cell", "net_now" to "wifi", "result" to "resumed"),
             events.single(),
         )
         // The timer for a long one finds it over.
@@ -58,7 +58,8 @@ class StallTrackerTest {
         stalls.changed(State.BUFFERING, playWhenReady = false, isPlaying = false, "song1", 90_000)
         assertEquals("paused", events.last().second["result"])
         assertEquals(15_000L, events.last().second["ms"])
-        assertEquals(1, events.last().second["n"])
+        assertEquals(1, events.last().second["stall"])
+        assertTrue("n is the number of the line", events.none { "n" in it.second })
     }
 
     @Test

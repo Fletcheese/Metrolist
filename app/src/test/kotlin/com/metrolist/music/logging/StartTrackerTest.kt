@@ -151,6 +151,13 @@ class StartTrackerTest {
     }
 
     @Test
+    fun `which file it is goes with the answer`() {
+        starts.stream("song1", "lookup", 900, lookup = true, file = streamFile(1, "audio/mp4", 5_000, hadLength = 7_000))
+        assertEquals(listOf(1, "audio/mp4", 5_000L, 7_000L), listOf("itag", "type", "len", "had_len").map { last()[it] })
+        assertFalse("had_itag" in last())
+    }
+
+    @Test
     fun `an error that nothing else shows still ends the start`() {
         val sid = starts.request("app", "list")
         starts.threw(sid, null)

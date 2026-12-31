@@ -29,9 +29,15 @@ class Opening(
     }
 
     /** Where the audio comes from is known, or finding it failed. */
-    fun answered(source: String, lookup: Boolean = false, client: String? = null, error: String? = null) {
+    fun answered(
+        source: String,
+        lookup: Boolean = false,
+        client: String? = null,
+        error: String? = null,
+        file: List<Pair<String, Any?>> = emptyList(),
+    ) {
         val took = clock() - at
-        starts.stream(song, source, took, lookup, client, error)
+        starts.stream(song, source, took, lookup, client, error, file)
         starts.step(
             "open",
             song = song,

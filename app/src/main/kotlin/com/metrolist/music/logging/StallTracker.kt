@@ -64,7 +64,8 @@ class StallTracker internal constructor(
 
     private fun fields(stall: Stall): List<Pair<String, Any?>> =
         listOf(
-            "n" to stall.n,
+            // Not "n": that is the number of the line in the log.
+            "stall" to stall.n,
             "song" to stall.song,
             "at_ms" to stall.positionMs,
             "ms" to clock() - stall.at,

@@ -215,7 +215,9 @@ import com.metrolist.music.logging.audioFocusName
 import com.metrolist.music.logging.audioOutputs
 import com.metrolist.music.logging.launchQueue
 import com.metrolist.music.logging.playWhenReadyReason
+import com.metrolist.music.logging.rangeErrorOf
 import com.metrolist.music.logging.songChangeReason
+import com.metrolist.music.logging.streamFile
 import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.models.MediaMetadata as SongMetadata
 import com.metrolist.music.models.PersistPlayerState
@@ -4651,7 +4653,7 @@ class MusicService :
             isRangeNotSatisfiableError(error) -> {
                 recovering("range")
                 Timber.tag(TAG).d("Range Not Satisfiable (416) detected, performing strict recovery")
-                handleRangeNotSatisfiableError(mediaId)
+                handleRangeNotSatisfiableError(mediaId, error)
                 return
             }
 
@@ -4860,13 +4862,17 @@ class MusicService :
      * Handles Range Not Satisfiable (416) errors with strict recovery.
      * This error occurs when cached data doesn't match the actual stream size.
      */
-    private fun handleRangeNotSatisfiableError(mediaId: String?) {
+    private fun handleRangeNotSatisfiableError(
+        mediaId: String?,
+        error: PlaybackException,
+    ) {
         if (mediaId == null) {
             handleFinalFailure()
             return
         }
 
         incrementRetryCount(mediaId)
+        val placeMs = player.currentPosition
 
         retryJob?.cancel()
         retryJob =
@@ -4880,9 +4886,29 @@ class MusicService :
                 // Not a move the user made, so a paused song keeps its saved place.
                 putPlaceBack { player.seekTo(currentIndex, 0) }
                 player.prepare()
+                logRangeError(mediaId, error, placeMs, 0L)
 
                 Timber.tag(TAG).d("Retrying playback for $mediaId after 416 error (from position 0)")
             }
+    }
+
+    /** The log: the byte a 416 was for, and the place before and after. Never the address. */
+    private fun logRangeError(
+        mediaId: String,
+        error: PlaybackException,
+        fromMs: Long,
+        toMs: Long,
+    ) {
+        val range = rangeErrorOf(error) ?: return
+        AppLog.event(
+            "play.range_error",
+            "song" to mediaId,
+            "byte" to range.byte,
+            "file_len" to range.fileLength,
+            "at_ms" to fromMs,
+            "to_ms" to toMs,
+            "try" to currentMediaIdRetryCount[mediaId],
+        )
     }
 
     /**
@@ -5440,6 +5466,12 @@ class MusicService :
                 )
             }
 
+            fun fileInLog(
+                itag: Int? = storedFormat?.itag,
+                type: String? = storedFormat?.mimeType,
+                length: Long? = storedFormat?.contentLength,
+            ) = streamFile(itag, type, length, hadLength = ContentMetadata.getContentLength(playerCache.getContentMetadata(mediaId)))
+
             val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
 
             if (!shouldBypassCache) {
@@ -5461,21 +5493,21 @@ class MusicService :
                 val cachedSource =
                     if (storedFormat?.mimeType == "audio/mpeg") EpisodeAudioSource.PODCAST_FEED else EpisodeAudioSource.YOUTUBE
                 if (opening.part("downloads") { downloadCache.isCached(mediaId, dataSpec.position, requiredLength) }) {
-                    opening.answered("download")
+                    opening.answered("download", file = fileInLog())
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
                 if (usePlayerCache && opening.part("cache") { playerCache.isCached(mediaId, dataSpec.position, requiredLength) }) {
-                    opening.answered("cache")
+                    opening.answered("cache", file = fileInLog())
                     recoverSongDeduped(mediaId)
                     recordAudioSource(mediaId, cachedSource)
                     return@Factory dataSpec
                 }
 
                 songUrlCache[mediaId]?.let { cachedStream ->
-                    opening.answered("saved_address", client = cachedStream.clientName)
+                    opening.answered("saved_address", client = cachedStream.clientName, file = fileInLog())
                     recoverSongDeduped(mediaId)
                     currentStreamClient.value = cachedStream.clientName
                     recordAudioSource(
@@ -5547,6 +5579,7 @@ class MusicService :
                 "lookup",
                 lookup = true,
                 client = nonNullPlayback.streamClient,
+                file = nonNullPlayback.format.let { fileInLog(it.itag, it.mimeType, it.contentLength) },
             )
             // The publisher's own file has ads put in, so only the player knows its length.
             if (nonNullPlayback.streamClient != InnerTubeXPlayer.PUBLISHER_AUDIO_CLIENT) {

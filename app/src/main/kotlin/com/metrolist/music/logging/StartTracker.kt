@@ -213,10 +213,19 @@ class StartTracker internal constructor(
     /**
      * Where the audio of [song] comes from, and how long finding that took. The player asks for each
      * part of a song, so only a start's first answer is logged, plus every new [lookup]: those are
-     * the slow ones, for the next song too. Called off the main thread.
+     * the slow ones, for the next song too. [file]: which file it is and which one was cached, see
+     * [streamFile]. Called off the main thread.
      */
     @Synchronized
-    fun stream(song: String, source: String, tookMs: Long, lookup: Boolean = false, client: String? = null, error: String? = null) {
+    fun stream(
+        song: String,
+        source: String,
+        tookMs: Long,
+        lookup: Boolean = false,
+        client: String? = null,
+        error: String? = null,
+        file: List<Pair<String, Any?>> = emptyList(),
+    ) {
         val start = latest?.takeIf { !it.ended && it.song == song }
         if (!lookup && start?.sources?.add(source) != true) return
         log(
@@ -230,7 +239,7 @@ class StartTracker internal constructor(
                 "ok" to (error == null),
                 "error" to error,
                 "ms" to start?.let(::since),
-            ),
+            ) + file,
         )
     }
 
