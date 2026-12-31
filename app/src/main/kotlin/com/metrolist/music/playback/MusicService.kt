@@ -885,6 +885,7 @@ class MusicService :
 
     /** Songs opened again because their file changed: counted apart from other errors. */
     private val fileChanges = Tries(3)
+    private val nextSongErrors = NextSongErrors()
     private var initialBufferRecoveryJob: Job? = null
     private var initialBufferRecoveryAttemptedMediaId: String? = null
     // True only when stopOnError() paused playback purely because of a network outage
@@ -4004,6 +4005,7 @@ class MusicService :
         // Only now: what is saved for the song just left is its held place.
         heldPlace.end()
         rangeErrors.clear()
+        nextSongErrors.clear()
         episodeLeft = null
         previousEpisodeId = null
         previousEpisodePosition = 0L
@@ -4703,8 +4705,15 @@ class MusicService :
         fun recovering(how: String) =
             AppLog.event("play.recovery", "song" to mediaId, "how" to how, "try" to mediaId?.let { currentMediaIdRetryCount[it] }, "error" to errorKinds(error))
 
-        // Before anything is cleared or counted: the new file's address is saved, and the song it
-        // happened to need not be the one playing.
+        // First of all: the player gives the next song's errors to the one playing, which is not at fault.
+        // Without a next song it cannot be that, and the limits below apply.
+        val otherKey = mediaId?.takeIf { player.hasNextMediaItem() }?.let { otherSongIn(error, it, adFreeSource.pinnedSwap(it)?.cacheKey) }
+        if (otherKey != null) {
+            recovering(handleNextSongError(otherKey, error))
+            return
+        }
+
+        // Before anything is cleared or counted: the new file's address is saved.
         val changed = fileChangeIn(error)
         if (changed != null) {
             if (fileChanges.again(changed.key)) {
@@ -4713,33 +4722,14 @@ class MusicService :
                 player.prepare()
             } else {
                 recovering("gave_up")
-                if (mediaId != null && isOfSong(changed.key, mediaId, adFreeSource.pinnedSwap(mediaId)?.cacheKey)) {
-                    markSongAsFailed(mediaId)
-                    handleFinalFailure()
-                } else {
-                    // The next song's fault: the one playing keeps its place.
-                    stopOnError()
-                }
+                mediaId?.let(::markSongAsFailed)
+                handleFinalFailure()
             }
             return
         }
 
         if (mediaId != null && handleAdFreeUploadError(mediaId, error)) {
             recovering("upload")
-            return
-        }
-
-        // The next song's 416, found while this one plays: only the next one's bytes are at fault.
-        val rangeKey = rangeErrorOf(error)?.key
-        if (mediaId != null && rangeKey != null && !isOfSong(rangeKey, mediaId, adFreeSource.pinnedSwap(mediaId)?.cacheKey)) {
-            performAggressiveCacheClear(rangeKey)
-            if (fileChanges.again(rangeKey)) {
-                recovering("range_next")
-                player.prepare()
-            } else {
-                recovering("gave_up")
-                stopOnError()
-            }
             return
         }
 
@@ -4836,6 +4826,28 @@ class MusicService :
             Timber.tag(TAG).d("Stopping playback due to unrecoverable error")
             stopOnError()
         }
+    }
+
+    /**
+     * The next song, kept under [key], could not be loaded. The one playing is neither stopped nor
+     * counted against. Returns what was done, for the log.
+     */
+    private fun handleNextSongError(
+        key: String,
+        error: PlaybackException,
+    ): String {
+        // Only the next one's bytes are at fault. After a change of file the new address is kept.
+        val badRange = rangeErrorOf(error) != null
+        if (badRange) performAggressiveCacheClear(key)
+        val leftMs = player.duration.takeIf { it != C.TIME_UNSET }?.let { it - player.currentPosition }
+        val moveOn = nextSongErrors.moveOn(key, player.currentPosition, leftMs)
+        if (moveOn) {
+            // As at the end of the song: not a song he chose, and paused stays paused.
+            movingOn = true
+            player.seekToDefaultPosition(player.nextMediaItemIndex)
+        }
+        player.prepare()
+        return if (moveOn) "move_on" else if (badRange) "range_next" else "file_changed_next"
     }
 
     /**
