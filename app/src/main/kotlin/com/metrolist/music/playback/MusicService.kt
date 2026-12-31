@@ -206,6 +206,7 @@ import com.metrolist.music.logging.errorKinds
 import com.metrolist.music.playback.queue.EPISODE_PLACE_MIN_MS
 import com.metrolist.music.playback.queue.placeLeft
 import com.metrolist.music.playback.queue.placeToKeep
+import com.metrolist.music.playback.queue.suggestionIndex
 import com.metrolist.music.logging.PlayerMoment
 import com.metrolist.music.logging.StartLoads
 import com.metrolist.music.logging.StallTracker
@@ -3077,6 +3078,48 @@ class MusicService :
                 removeAt(position)
             }
         playNext(listOf(item))
+    }
+
+    /**
+     * A tap on a suggestion in the Queue sheet: it joins the queue behind the current song and plays.
+     * Found by its id, as the list may have changed since it was drawn. Main thread.
+     */
+    fun playSuggestion(mediaId: String) {
+        if (isListenTogetherGuest()) return
+        val suggestions = automixItems.value
+        val item = suggestions.firstOrNull { it.mediaId == mediaId }
+        if (item != null) {
+            // Off the list first: adding it to the player looks for the next suggestion to load.
+            automixItems.value = suggestions.filter { it.mediaId != mediaId }
+            val wasEmpty = player.mediaItemCount == 0
+            playNext(listOf(item))
+            // Then that has started it already.
+            if (wasEmpty) return
+        } else {
+            if (pendingAutoplayItem?.mediaId != mediaId) return
+            val waiting = refreshPendingAutoplayIndex()
+            if (waiting < 0) return
+            if (waiting != player.nextMediaItemIndex) {
+                // Songs were put before it. Back to the list, so that it is added in front of them:
+                // in the next main-thread turn, as two playlist changes in one can crash (row 194).
+                demotePendingAutoplay()
+                scope.launch(SilentHandler) {
+                    kotlinx.coroutines.yield()
+                    playSuggestion(mediaId)
+                }
+                return
+            }
+            // The one that waits in the player already stays where it is, now as the queue's own song.
+            pendingAutoplayItem = null
+            pendingAutoplayIndex.value = -1
+            chosenSongs += mediaId
+            syncActiveQueueToBoard()
+        }
+        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        val index = suggestionIndex(ids, player.currentMediaItemIndex, mediaId) ?: return
+        player.seekToDefaultPosition(index)
+        player.prepare()
+        if (castConnectionHandler?.isCasting?.value != true) player.playWhenReady = true
     }
 
     fun clearAutomix() {

@@ -1067,7 +1067,12 @@ fun Queue(
                         item(key = "autoplay_pending") {
                             MediaMetadataListItem(
                                 mediaMetadata = pendingMetadata,
-                                modifier = Modifier.fillMaxWidth().animateItem(),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !isListenTogetherGuest && !inSelectMode) {
+                                            playerConnection.service.playSuggestion(pendingMetadata.id)
+                                        }.animateItem(),
                             )
                         }
                     }
@@ -1115,7 +1120,11 @@ fun Queue(
                                     Modifier
                                         .fillMaxWidth()
                                         .combinedClickable(
-                                            onClick = {},
+                                            onClick = {
+                                                if (!isListenTogetherGuest && !inSelectMode) {
+                                                    playerConnection.service.playSuggestion(item.mediaId)
+                                                }
+                                            },
                                             onLongClick = {
                                                 menuState.show {
                                                     QueueMenu(
